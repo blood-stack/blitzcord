@@ -1,0 +1,76 @@
+/// Short names: `@discord.SlashCommand(alias: "r")` makes `/r` the same command as `/remind`.
+namespace discord.alias_tests
+
+/// Sets a reminder
+@derive(discord.SlashCommand)
+@discord.SlashCommand(alias: "r", guild_only)
+struct Remind {
+    /// What about
+    text: str,
+    /// Which list
+    @discord.SlashCommand(autocomplete)
+    list: Option<str>,
+}
+
+/// Shows a note
+@derive(discord.SlashCommand)
+struct ShowNote {
+    /// Its name
+    name: str,
+}
+
+/// Notes of this server
+@derive(discord.SlashCommand)
+@discord.SlashCommand(alias: "n")
+enum Note { Show(ShowNote) }
+
+@derive(discord.Events)
+enum Bot { Remind(Remind), Note(Note), Autocomplete(discord.Autocomplete) }
+
+fn on_event(ctx: discord.Context, event: Bot) needs { discord.Io } fails { discord.Error } {
+    match event {
+        .Remind(c) => ctx.reply("remind ${c.text}")?,
+        .Note(.Show(c)) => ctx.reply("note ${c.name}")?,
+        .Autocomplete(_) => ctx.respond(["groceries"])?,
+    }
+}
+
+test "both names are registered with the same options and permissions" {
+    let all = discord.commands<Bot>()
+    assert [c.name.clone() for c in all] == ["remind", "r", "note", "n"]
+    let short = all[1].clone()
+    short.name = "remind"
+    assert short == all[0]
+}
+
+test "the short name runs the same handler" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        assert f.run("/r text:tea") { ctx, event => try on_event(ctx, event) }? is .Handled
+        assert f.reply().content == "remind tea"
+        assert f.run("/remind text:tea") { ctx, event => try on_event(ctx, event) }? is .Handled
+        assert f.reply().content == "remind tea"
+    }
+}
+
+test "a short name works with subcommands" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        f.run("/n show name:rules") { ctx, event => try on_event(ctx, event) }?
+        assert f.reply().content == "note rules"
+    }
+}
+
+test "suggestions and rules work through the short name" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        f.handle(f.typing("/r list:gro")) { ctx, event => try on_event(ctx, event) }
+        assert f.suggestions() == ["groceries"]
+        f.leave_server()
+        let there = f.handle(f.typing("/r list:gro")) { ctx, event => try on_event(ctx, event) }
+        assert there == .Blocked(.GuildOnly)
+    }
+}

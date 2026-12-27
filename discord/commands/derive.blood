@@ -213,12 +213,12 @@ priv enum Fill { Must, OrNothing, OrDefault }
 priv const COMMAND_HOW: str = "`@derive(discord.SlashCommand)` goes on a struct with the options, or on an enum that holds such structs, for subcommands"
 
 /// What both kinds of command have in common.
-priv struct Head { name: str, description: str, menu: u64, flags: u64, rules: RuleSpec }
+priv struct Head { name: str, alias: str, description: str, menu: u64, flags: u64, rules: RuleSpec }
 
 /// The name of the struct is where messages say that something is wrong.
 priv fn head_of(s: std.meta.Schema, at: str, doc: str) -> Head fails { std.meta.Refused } {
     let attrs = std.meta.def_attrs(s, s.target)
-    only_allows(at, attrs, "$RULE_KEYS name nsfw user_install menu", "a command")?
+    only_allows(at, attrs, "$RULE_KEYS name alias nsfw user_install menu", "a command")?
     let rules = rule_spec(at, attrs)?
     let flags = rules.flags
     for (key, bit) in [("nsfw", NSFW), ("user_install", USER_INSTALL)] {
@@ -229,11 +229,14 @@ priv fn head_of(s: std.meta.Schema, at: str, doc: str) -> Head fails { std.meta.
         if name.is_empty() || characters(name) > 32 {
             fail refuse(at, "the name of a menu command has 1 to 32 characters")
         }
+        if std.meta.has_attr(attrs, "alias")? { fail refuse(at, "a menu command has no `alias`, because nobody types it") }
         // Discord shows no description there.
-        return Head { name, description: "", menu: if menu == "Message" { 2 } else { 1 }, flags, rules }
+        return Head { name, alias: "", description: "", menu: if menu == "Message" { 2 } else { 1 }, flags, rules }
     }
     check_name(at, name)?
-    Head { name, description: description_of(at, doc, 100)?, menu: 0, flags, rules }
+    let alias = std.meta.attr_str(attrs, "alias", "")?
+    if std.meta.has_attr(attrs, "alias")? { check_name(at, alias)? }
+    Head { name, alias, description: description_of(at, doc, 100)?, menu: 0, flags, rules }
 }
 
 priv struct SubSpec { variant: str, name: str, ty: std.meta.Ty }
@@ -253,7 +256,7 @@ priv fn sub_specs(s: std.meta.Schema, at: str, variants: Vec<std.meta.Variant>) 
         }
         let ty = v.fields[0].ty
         let std.meta.TyNode.Named { def, .. } = std.meta.ty_node(s, ty) else { fail refuse(place, COMMAND_HOW) }
-        for key in ["name", "nsfw", "user_install", "menu"] {
+        for key in ["name", "alias", "nsfw", "user_install", "menu"] {
             if std.meta.has_attr(std.meta.def_attrs(s, def), key)? {
                 fail refuse(
                     place,
@@ -499,17 +502,19 @@ priv fn key_of(head: Head) -> str {
 priv fn events_of(mut b: std.meta.Builder, s: std.meta.Schema, own: std.meta.Ty, head: Head) -> std.meta.Item
     fails { std.meta.Refused } {
     let this = s.trait_def
-    let all: std.meta.Expr = quote { [$this.command::<$own>()] }
+    let alias = head.alias
+    let with_alias = std.meta.declared_use(s, "discord.internal.with_alias")?
+    let all: std.meta.Expr = quote { $with_alias($this.command::<$own>(), $alias) }
     let none = std.meta.declared_use(s, "discord.internal.no_ids")?
     let no_ids: std.meta.Expr = quote { $none() }
     let no: std.meta.Expr = quote { false }
     let key = key_of(head)
     let typing_rules = std.meta.declared_use(s, "discord.internal.typing_rules")?
     let data = std.meta.param(mut b, 0)
-    let typing: std.meta.Expr = quote { $typing_rules::<$own>($data, $key) }
+    let typing: std.meta.Expr = quote { $typing_rules::<$own>($data, $key, $alias) }
     let read_command = std.meta.declared_use(s, "discord.internal.read_command")?
     let event = std.meta.param(mut b, 0)
-    let read: std.meta.Expr = quote { $read_command::<$own>($event, $key)? }
+    let read: std.meta.Expr = quote { $read_command::<$own>($event, $key, $alias)? }
     let x = std.meta.param(mut b, 0)
     let rules: std.meta.Expr = quote { $this.rules::<$own>($x, 0) }
     implement(

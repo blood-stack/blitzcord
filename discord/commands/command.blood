@@ -9,6 +9,8 @@ namespace discord
 pub struct SlashCommandAttrs {
     /// What people type, if it isn't the name of the struct or field in lower case.
     pub name: str = "",
+    /// A second, shorter name for a whole slash command, such as `r` for `remind`. Discord lists both.
+    pub alias: str = "",
 
     /// Who can use the command at first. Discord hides it from the others, and a server's admins can change
     /// that for a role, a person or a channel. Discord knows no such rule for a subcommand, so over the struct
@@ -88,6 +90,7 @@ pub enum Menu { User, Message }
         discord.internal.read_optional, discord.internal.read_target,
         discord.internal.command_rules, discord.internal.rules, discord.internal.rules_within,
         discord.internal.read_command, discord.internal.typing_rules, discord.internal.no_ids,
+        discord.internal.with_alias,
     ],
 )
 pub trait SlashCommand {
@@ -350,8 +353,8 @@ pub fn discord.internal.first_rules(list: Vec<Option<Rules>>) -> Option<Rules> {
 }
 
 /// The rules of the command that someone is typing, if it is `T`.
-pub fn discord.internal.typing_rules<T: SlashCommand>(data: CommandData, key: str) -> Option<Rules> {
-    if discord.internal.command_key(data, 0) == key { .Some(T.typing(data, 0)) } else { .None }
+pub fn discord.internal.typing_rules<T: SlashCommand>(data: CommandData, key: str, alias: str) -> Option<Rules> {
+    if is_called(data, key, alias) { .Some(T.typing(data, 0)) } else { .None }
 }
 
 pub fn discord.internal.no_ids() -> Vec<str> { [] }
@@ -477,8 +480,22 @@ pub fn discord.internal.is_given(data: CommandData, name: str) -> bool { data.ge
 pub fn discord.internal.read_target<T: FromTarget>(data: CommandData) -> T fails { Invalid } { T.from_target(data)? }
 
 /// The command, if someone used `T`. `key` is what [[discord.internal.command_key]] has for it.
-pub fn discord.internal.read_command<T: SlashCommand>(event: Event, key: str) -> Option<T> fails { Invalid } {
-    if event is .InteractionCreate(i) && i.data is .Command(data) && discord.internal.command_key(data, 0) == key {
+/// Whether the command was used by its name or its [[SlashCommandAttrs.alias]].
+priv fn is_called(data: CommandData, key: str, alias: str) -> bool {
+    let used = discord.internal.command_key(data, 0)
+    used == key || !alias.is_empty() && used == alias
+}
+
+/// The command, and once more under its short name if it has one.
+pub fn discord.internal.with_alias(c: Command, alias: str) -> Vec<Command> {
+    if alias.is_empty() { return [c.clone()] }
+    let short = c.clone()
+    short.name = alias.clone()
+    [c.clone(), short]
+}
+
+pub fn discord.internal.read_command<T: SlashCommand>(event: Event, key: str, alias: str) -> Option<T> fails { Invalid } {
+    if event is .InteractionCreate(i) && i.data is .Command(data) && is_called(data, key, alias) {
         T.read(data, 0)?
     } else {
         .None
