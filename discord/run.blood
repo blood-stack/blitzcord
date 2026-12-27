@@ -7,9 +7,7 @@ namespace discord
 /// that your function uses must be `shareable`.
 pub fn Client.run<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result<(), E>) needs { Io } fails { Error } {
     c.prepare<A>()?
-    if c.options.intents is .Only(list) && !unreachable(A.wants(), list).is_empty() {
-        Observer.observe(.Unreachable { events: unreachable(A.wants(), list) })
-    }
+    discord.internal.warn_unreachable<A>(c)
     let ended: Result<(), Error> = scope {
         let shards = fork { c.connect()? }
         c.work(on)
@@ -21,6 +19,13 @@ pub fn Client.run<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result<
     }
 }
 
+/// Tells the [[Observer]] about events that the bot handles and its intents leave out.
+pub fn discord.internal.warn_unreachable<A: Events>(c: Client) needs { Io } {
+    if c.options.intents is .Only(list) && !unreachable(A.wants(), list).is_empty() {
+        Observer.observe(.Unreachable { events: unreachable(A.wants(), list) })
+    }
+}
+
 /// Handles waiting events until the client stops, as many at once as [[Options.concurrency]] says.
 /// [[Client.run]] does this next to the connection.
 pub fn Client.work<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result<(), E>) needs { Io } {
@@ -28,13 +33,14 @@ pub fn Client.work<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result
     let turn = std.sync.Mutex.new(())
     scope {
         let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        for _ in 0..std.num.max(c.options.concurrency, 1) { crew.push_linear(move fork { work_alone(c, turn, on) }) }
+        for _ in 0..std.num.max(c.options.concurrency, 1) { crew.push_linear(move fork { discord.internal.work_alone(c, turn, on) }) }
         std.Vec.drain_with(move crew) { move one => one.join_ok() }
     }
     std.sync.Mutex.into_inner(move turn)
 }
 
-priv fn work_alone<A: Events, E: std.Show>(c: Client, turn: std.sync.Mutex<()>, on: (Context, A) -> Result<(), E>)
+/// Handles one waiting event after the other until the client stops. All workers of a client share `turn`.
+pub fn discord.internal.work_alone<A: Events, E: std.Show>(c: Client, turn: std.sync.Mutex<()>, on: (Context, A) -> Result<(), E>)
     needs { Io } {
     while turn.with({ mut _t => next_queued(c) }) is .Some(item) {
         let waited_ms = std.sys.Clock.now().saturating_sub(item.at) / 1_000_000
@@ -57,7 +63,7 @@ pub fn Client.prepare<A: Events>(c: Client) needs { Io } fails { Error } {
 
 /// The commands with their translations, if `A` and the options can work. Sends nothing.
 priv fn check_bot<A: Events>(options: Options) -> Vec<Command> fails { Error } {
-    let commands = check_events<A>()?
+    let commands = check_events<A>(options)?
     check_settings(options)?
     for t in options.translations { translate(mut commands, t)? }
     check_commands(commands)?
@@ -97,6 +103,14 @@ priv fn Client.handle_since<A: Events, E: std.Show>(
 ) -> Outcome<E> needs { Io } {
     let ctx = context_since(c, event, at)
     if before is .Some(old) { ctx.before = .Some(old) }
+    if c.options.ping_since is .Some(since) && is_ping<A>(event, c.options) {
+        if (try pong(ctx, since)) is .Err(e) {
+            // The failure isn't an `E`, so only the log gets it.
+            let failed: Outcome<str> = .Failed { error: std.text.show(e), answer: ctx.answer() }
+            Observer.observe(.Dispatched { event: discord.internal.subject(event), outcome: failed })
+        }
+        return .Handled
+    }
     let outcome = dispatch(ctx, on)
     // A handler that called `wait_for` has it.
     if outcome is .Unknown && is_taken(c, number) { return .Handled }

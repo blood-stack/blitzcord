@@ -140,8 +140,8 @@ priv fn longest_text(text: str, translations: Option<Map<str, str>>) -> u64 {
 }
 
 /// Checks that `A` can work, before anything is sent.
-priv fn check_events<A: Events>() -> Vec<Command> fails { Error } {
-    let list = A.commands()
+priv fn check_events<A: Events>(options: Options) -> Vec<Command> fails { Error } {
+    let list = with_ping(A.commands(), options)
     check_commands(list)?
     let seen: Set<str> = Set.new()
     for id in A.ids() {

@@ -154,7 +154,7 @@ pub fn discord.cli.try_out<A: Events, E: std.Show>(options: Options, words: Vec<
 priv fn try_command<A: Events, E: std.Show>(options: Options, typed: str, on: (Context, A) -> Result<(), E>) -> bool
     needs { Io } fails { Error } {
     if typed.is_empty() {
-        for c in check_events<A>()? { for line in usage(c) { std.sys.Stdio.eprintln(line) } }
+        for c in check_events<A>(options)? { for line in usage(c) { std.sys.Stdio.eprintln(line) } }
         return true
     }
     let f = Fake.new(options)?
@@ -264,7 +264,7 @@ priv fn picture_line(item: MediaItem) -> str { "(picture: ${item.description ?? 
 ///
 /// A client connects once, so make a new one afterwards.
 pub fn discord.cli.check<A: Events>(c: Client) needs { Io } fails { Error } {
-    let commands = check_events<A>()?
+    let commands = check_events<A>(c.options)?
     c.state.with { mut s => s.wants = .Some(A.wants()) }
     let me = c.api.get_current_user()?
     std.sys.Stdio.eprintln("The token is right: this is ${me.username}.")

@@ -41,6 +41,9 @@ pub struct Options {
     pub remove_other_commands: bool = false,
     /// The commands in other languages.
     pub translations: Vec<Translation> = [],
+    /// Adds `/ping` and `/p`, which tell the person who asks how fast the bot answers and how long it has been
+    /// up since this moment by [[std.sys.Clock]]. A command of your own with the same name wins.
+    pub ping_since: Option<u64> = .None,
     pub shards: Shards = .Auto,
     /// How the bot adds shards while it runs.
     pub reshard: Reshard = Reshard {},
