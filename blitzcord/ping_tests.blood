@@ -1,0 +1,70 @@
+namespace blitzcord.ping_tests
+
+/// Says hello
+@derive(discord.SlashCommand, Copy)
+struct Hello {}
+
+@derive(discord.Events)
+enum Bot { Hello(Hello), MessageCreate(discord.Message) }
+
+fn on_event(ctx: discord.Context, event: Bot) needs { discord.Io } fails { discord.Error } {
+    match event { .Hello(_) => ctx.reply("hello")?, .MessageCreate(_) => () }
+}
+
+/// A ping of the bot's own
+@derive(discord.SlashCommand, Copy)
+struct Ping {}
+
+@derive(discord.Events)
+enum Loud { Ping(Ping), Event(discord.Event) }
+
+fn on_loud(ctx: discord.Context, event: Loud) needs { discord.Io } fails { discord.Error } {
+    match event { .Ping(_) => ctx.reply("mine")?, .Event(_) => () }
+}
+
+fn names(list: Vec<discord.Command>) -> Vec<str> { [c.name.clone() for c in list] }
+
+test "both names answer, only to the person who asked" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        for typed in ["/ping", "/p"] {
+            assert f.run(typed) { ctx, e: blitzcord.WithPing<Bot> => blitzcord.answer(ctx, e, 0) { c, x => try on_event(c, x) } }? is .Handled
+            assert f.reply().content.starts_with("🏓 up ") && f.reply().content.ends_with(" ms")
+            assert f.reply().ephemeral
+        }
+    }
+}
+
+test "the bot's own commands still work" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        assert f.run("/hello") { ctx, e: blitzcord.WithPing<Bot> => blitzcord.answer(ctx, e, 0) { c, x => try on_event(c, x) } }? is .Handled
+        assert f.reply().content == "hello"
+    }
+}
+
+test "a ping of the bot's own wins, and is registered once" {
+    assert names(discord.commands<blitzcord.WithPing<Loud>>()) == ["ping", "p"]
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        f.run("/ping") { ctx, e: blitzcord.WithPing<Loud> => blitzcord.answer(ctx, e, 0) { c, x => try on_loud(c, x) } }?
+        assert f.reply().content == "mine"
+        f.run("/p") { ctx, e: blitzcord.WithPing<Loud> => blitzcord.answer(ctx, e, 0) { c, x => try on_loud(c, x) } }?
+        assert f.reply().content.starts_with("🏓")
+    }
+}
+
+test "both names are registered next to the bot's own" {
+    assert names(discord.commands<blitzcord.WithPing<Bot>>()) == ["hello", "ping", "p"]
+}
+
+test "the bot asks Discord for no more events than before" {
+    assert discord.Events.wants<blitzcord.WithPing<Bot>>() == discord.Events.wants<Bot>()
+}
+
+test "the time since the start is short" {
+    assert [blitzcord.uptime(s) for s in [45u64, 840, 8040, 266_400]] == ["45s", "14m", "2h 14m", "3d 2h"]
+}
