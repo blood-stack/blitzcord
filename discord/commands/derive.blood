@@ -1,0 +1,749 @@
+/// The compile-time side of `@derive(discord.SlashCommand)`: reads a struct or enum, refuses what Discord would
+/// refuse, and writes the functions of [[SlashCommand]] and [[Events]].
+namespace discord
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+/// `RollDice` becomes `roll_dice`.
+priv fn snake(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' && i > 0 { out.push("_") }
+        out.push(std.text.lower(name[i..i + 1]))
+    }
+    out
+}
+
+/// The first paragraph of a comment, on one line.
+priv fn first_paragraph(doc: str) -> str {
+    let out = ""
+    for line in doc.trim().lines() {
+        if line.trim().is_empty() { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(line.trim())
+    }
+    out
+}
+
+/// The comment as a description of 1 to `max` characters.
+priv fn description_of(at: str, doc: str, max: u64) -> str fails { std.meta.Refused } {
+    let text = first_paragraph(doc)
+    if text.is_empty() { fail refuse(at, "Discord shows a description here: write a `///` comment above it") }
+    let n = characters(text)
+    if n > max { fail refuse(at, "Discord allows $max characters here, and the first paragraph of the comment has $n") }
+    text
+}
+
+/// A name that people type.
+priv fn check_name(at: str, name: str) fails { std.meta.Refused } {
+    if !is_command_name(name) { fail refuse(at, "Discord doesn't allow the name `$name`: $NAME_RULE") }
+}
+
+/// The enum's variants, or a refusal that shows how it should look.
+priv fn variants_of(s: std.meta.Schema, how: str) -> Vec<std.meta.Variant> fails { std.meta.Refused } {
+    let std.meta.DefShape.Enum { variants, .. } = std.meta.def_info(s, s.target).shape else { fail refuse("", how) }
+    if variants.is_empty() { fail refuse("", how) }
+    variants
+}
+
+/// A name from a list such as `"BanMembers | KickMembers"`.
+priv fn listed(text: str) -> Vec<str> { [part.trim() for part in text.split("|")] }
+
+priv fn permission_bit(at: str, name: str) -> u64 fails { std.meta.Refused } {
+    let found: Option<Permission> = std.FromName.from_name(snake(name))
+    if found is .Some(p) && std.text.show(p) == "Permission.$name" { return Permissions.of([p]).bits }
+    fail refuse(at, "there is no permission `$name`")
+}
+
+/// The channel types under `channels`, by the names that [[ChannelType]] has.
+priv fn channel_names(s: std.meta.Schema, at: str, attrs: Vec<std.meta.AttrArg>) -> Vec<str>
+    fails { std.meta.Refused } {
+    let known = std.meta.def_info(s, std.meta.declared_use(s, "discord.ChannelType")?).shape
+    let std.meta.DefShape.Enum { variants, .. } = known else { fail refuse(at, "there are no channel types") }
+    let names = listed(std.meta.attr_str(attrs, "channels", "")?)
+    for name in names {
+        let found = false
+        for v in variants { if v.name == name && name != "Other" { found = true } }
+        if !found { fail refuse(at, "there is no channel type `$name`") }
+    }
+    names
+}
+
+/// What an option's or an input's attributes say, besides its name. [[limits_expr]] writes it into the bot.
+priv struct Bounds {
+    required: bool = false,
+    autocomplete: bool = false,
+    paragraph: bool = false,
+    min: Option<i64> = .None,
+    max: Option<i64> = .None,
+    min_length: Option<u64> = .None,
+    max_length: Option<u64> = .None,
+    channels: Vec<str> = [],
+    file_types: Vec<str> = [],
+}
+
+/// `bounds` as a `discord.internal.Limits`.
+priv fn limits_expr(mut b: std.meta.Builder, s: std.meta.Schema, bounds: Bounds) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let channel_type = std.meta.declared_use(s, "discord.ChannelType")?
+    let channels: Vec<std.meta.Expr> = []
+    for name in bounds.channels { channels.push(quote { $channel_type.$name {} }) }
+    let file_types: Vec<std.meta.Expr> = []
+    for t in bounds.file_types { file_types.push(quote { $t }) }
+    let required = bounds.required
+    let autocomplete = bounds.autocomplete
+    let paragraph = bounds.paragraph
+    let min = whole(mut b, bounds.min)
+    let max = whole(mut b, bounds.max)
+    let min_length = size(mut b, bounds.min_length)
+    let max_length = size(mut b, bounds.max_length)
+    quote {
+        discord.internal.Limits {
+            required: $required, autocomplete: $autocomplete, paragraph: $paragraph, min: $min, max: $max,
+            min_length: $min_length, max_length: $max_length, channels: [..$channels], file_types: [..$file_types],
+        }
+    }
+}
+
+priv fn whole(mut b: std.meta.Builder, n: Option<i64>) -> std.meta.Expr {
+    let .Some(value) = n else { return quote { std.Option.None } }
+    let written = std.meta.push_expr(mut b, .LitI64 { value })
+    quote { std.Option.Some { value: $written } }
+}
+
+priv fn size(mut b: std.meta.Builder, n: Option<u64>) -> std.meta.Expr {
+    let .Some(value) = n else { return quote { std.Option.None } }
+    quote { std.Option.Some { value: $value } }
+}
+
+/// The bits of the permissions under `one` and `many`.
+priv fn permission_bits(at: str, attrs: Vec<std.meta.AttrArg>, one: str, many: str) -> u64 fails { std.meta.Refused } {
+    let bits: u64 = 0
+    if std.meta.attr_variant(attrs, one)? is .Some(name) { bits |= permission_bit(at, name)? }
+    if std.meta.has_attr(attrs, many)? {
+        for name in listed(std.meta.attr_str(attrs, many, "")?) { bits |= permission_bit(at, name)? }
+    }
+    bits
+}
+
+/// A whole number that isn't negative.
+priv fn natural(at: str, attrs: Vec<std.meta.AttrArg>, key: str, max: i64) -> u64 fails { std.meta.Refused } {
+    let n = std.meta.attr_int(attrs, key, 0)?
+    if n < 0 || n > max { fail refuse(at, "`$key` goes from 0 to $max") }
+    n.to_u64()
+}
+
+/// `keys` are those that make sense, with spaces between.
+priv fn only_allows(at: str, attrs: Vec<std.meta.AttrArg>, keys: str, what: str) fails { std.meta.Refused } {
+    for a in attrs { if !keys.split(" ").contains(a.key) { fail refuse(at, "`${a.key}` doesn't go on $what") } }
+}
+
+/// The type of an option or input, as far as its attributes depend on it.
+@derive(Copy, Eq)
+priv enum Kind {
+    Text, Whole, Natural, Decimal, Flag, User, Member, Role, Channel, Message, Attachment, Id, ChannelId, OtherId,
+    Choice, Other,
+}
+
+priv fn kind_of(s: std.meta.Schema, at: str, ty: std.meta.Ty) -> Kind fails { std.meta.Refused } {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Str => .Text,
+        std.meta.TyNode.Bool => .Flag,
+        std.meta.TyNode.Scalar { kind } => match kind {
+            std.meta.Scalar.I64 => .Whole,
+            std.meta.Scalar.U64 => .Natural,
+            std.meta.Scalar.F64 => .Decimal,
+            std.meta.Scalar.Bool => .Flag,
+            _ => fail refuse(at, "write `i64`, `u64` or `f64`"),
+        },
+        std.meta.TyNode.Named { def, .. } => match std.meta.def_info(s, def).path {
+            "discord.User" => .User,
+            "discord.Member" => .Member,
+            "discord.Role" => .Role,
+            "discord.Channel" => .Channel,
+            "discord.Message" => .Message,
+            "discord.Attachment" => .Attachment,
+            "discord.UserId" | "discord.RoleId" => .Id,
+            "discord.ChannelId" => .ChannelId,
+            "discord.MessageId" | "discord.GuildId" | "discord.Snowflake" => .OtherId,
+            _ => if std.meta.def_info(s, def).shape is std.meta.DefShape.Enum { .. } { .Choice } else { .Other },
+        },
+        _ => fail refuse(at, "a value from Discord can't have this type"),
+    }
+}
+
+/// `T` of an `Option<T>`.
+priv fn optional(s: std.meta.Schema, at: str, ty: std.meta.Ty) -> (std.meta.Ty, bool) fails { std.meta.Refused } {
+    let .Some(inner) = std.meta.instance_item(s, ty, "std.Option") else { return (ty, false) }
+    if std.meta.instance_item(s, inner, "std.Option").is_some() { fail refuse(at, "one `Option` is enough") }
+    (inner, true)
+}
+
+// The parts of commands.
+
+/// The attributes that go on a variant of any of the enums.
+priv const RULE_KEYS: str = "permission permissions guild_only dm_only"
+
+@derive(Copy)
+priv struct RuleSpec { flags: u64, permissions: u64 }
+
+priv fn RuleSpec.is_empty(r: RuleSpec) -> bool { r.flags & 3 == 0 && r.permissions == 0 }
+
+priv fn rule_spec(at: str, attrs: Vec<std.meta.AttrArg>) -> RuleSpec fails { std.meta.Refused } {
+    let permissions = permission_bits(at, attrs, "permission", "permissions")?
+    let flags: u64 = 0
+    // Nobody has permissions in direct messages.
+    if std.meta.attr_bool(attrs, "guild_only")? || permissions != 0 { flags |= 1 }
+    if std.meta.attr_bool(attrs, "dm_only")? {
+        if flags != 0 { fail refuse(at, "`dm_only` and what only exists in servers exclude each other") }
+        flags |= 2
+    }
+    RuleSpec { flags, permissions }
+}
+
+priv struct OptionSpec { field: str, name: str, description: str, ty: std.meta.Ty, fill: Fill, more: Bounds }
+
+/// Whether people must fill in an option.
+@derive(Copy, Eq)
+priv enum Fill { Must, OrNothing, OrDefault }
+
+priv const COMMAND_HOW: str = "`@derive(discord.SlashCommand)` goes on a struct with the options, or on an enum that holds such structs, for subcommands"
+
+/// What both kinds of command have in common.
+priv struct Head { name: str, description: str, menu: u64, flags: u64, rules: RuleSpec }
+
+/// The name of the struct is where messages say that something is wrong.
+priv fn head_of(s: std.meta.Schema, at: str, doc: str) -> Head fails { std.meta.Refused } {
+    let attrs = std.meta.def_attrs(s, s.target)
+    only_allows(at, attrs, "$RULE_KEYS name nsfw user_install menu", "a command")?
+    let rules = rule_spec(at, attrs)?
+    let flags = rules.flags
+    for (key, bit) in [("nsfw", NSFW), ("user_install", USER_INSTALL)] {
+        if std.meta.attr_bool(attrs, key)? { flags |= bit }
+    }
+    let name = std.meta.attr_str(attrs, "name", snake(at))?
+    if std.meta.attr_variant(attrs, "menu")? is .Some(menu) {
+        if name.is_empty() || characters(name) > 32 {
+            fail refuse(at, "the name of a menu command has 1 to 32 characters")
+        }
+        // Discord shows no description there.
+        return Head { name, description: "", menu: if menu == "Message" { 2 } else { 1 }, flags, rules }
+    }
+    check_name(at, name)?
+    Head { name, description: description_of(at, doc, 100)?, menu: 0, flags, rules }
+}
+
+priv struct SubSpec { variant: str, name: str, ty: std.meta.Ty }
+
+/// The subcommands of an enum. What is inside a group is checked here, because only here it is known how deep it is.
+priv fn sub_specs(s: std.meta.Schema, at: str, variants: Vec<std.meta.Variant>) -> Vec<SubSpec>
+    fails { std.meta.Refused } {
+    if variants.is_empty() { fail refuse(at, COMMAND_HOW) }
+    if variants.len() > 25 { fail refuse(at, "Discord allows 25 subcommands in a command or group") }
+    let out: Vec<SubSpec> = []
+    let seen: Set<str> = Set.new()
+    for v in variants {
+        let place = "$at.${v.name}"
+        only_allows(place, v.attrs, "name", "a subcommand here: put it over the struct")?
+        if !v.positional || v.fields.len() != 1 {
+            fail refuse(place, "a subcommand has a struct of its own, as in `${v.name}(${v.name}$at)`")
+        }
+        let ty = v.fields[0].ty
+        let std.meta.TyNode.Named { def, .. } = std.meta.ty_node(s, ty) else { fail refuse(place, COMMAND_HOW) }
+        for key in ["name", "nsfw", "user_install", "menu"] {
+            if std.meta.has_attr(std.meta.def_attrs(s, def), key)? {
+                fail refuse(
+                    place,
+                    if key == "name" {
+                        "a subcommand is called like its variant: put `name` there"
+                    } else {
+                        "`$key` is for a whole command: put it over `$at`"
+                    },
+                )
+            }
+        }
+        if std.meta.def_info(s, def).shape is std.meta.DefShape.Enum { variants: inner, .. } {
+            for w in inner {
+                if w.fields.len() == 1 && std.meta.ty_node(s, w.fields[0].ty) is std.meta.TyNode.Named { def: deep, .. } && std.meta.def_info(s, deep).shape is std.meta.DefShape.Enum { .. } {
+                    fail refuse("$place.${w.name}", "Discord has commands, groups and subcommands, and nothing deeper")
+                }
+            }
+        }
+        let name = std.meta.attr_str(v.attrs, "name", snake(v.name))?
+        check_name(place, name)?
+        if !seen.insert(name.clone()) { fail refuse(place, "two subcommands are called `$name`") }
+        out.push(SubSpec { variant: v.name.clone(), name, ty })
+    }
+    out
+}
+
+priv fn option_specs(s: std.meta.Schema, fields: Vec<std.meta.Field>, path: str) -> Vec<OptionSpec>
+    fails { std.meta.Refused } {
+    if fields.len() > 25 { fail refuse(path, "Discord allows 25 options") }
+    let out: Vec<OptionSpec> = []
+    let seen: Set<str> = Set.new()
+    let after_optional = false
+    for f in fields {
+        let at = "$path.${f.name}"
+        let (ty, can_be_none) = optional(s, at, f.ty)?
+        let has_default = !(f.r#default is std.meta.Default.Required)
+        if can_be_none && has_default { fail refuse(at, "`Option` is enough: an option that is left out is `.None`") }
+        let fill = if can_be_none { Fill.OrNothing } else if has_default { Fill.OrDefault } else { Fill.Must }
+        if fill == .Must && after_optional {
+            fail refuse(
+                at, "Discord wants the options that people must fill in before those with a default or `Option`",
+            )
+        }
+        after_optional = fill != .Must
+        let name = std.meta.attr_str(f.attrs, "name", f.name)?
+        check_name(at, name)?
+        if !seen.insert(name.clone()) { fail refuse(at, "two options are called `$name`") }
+        let more = option_details(s, at, f.attrs, kind_of(s, at, ty)?)?
+        if fill == .Must { more.required = true }
+        check_default(at, f.r#default, more)?
+        out.push(OptionSpec {
+            field: f.name.clone(), name, description: description_of(at, f.doc, 100)?, ty, fill, more,
+        })
+    }
+    out
+}
+
+/// Discord never sees the default, so nothing else would notice that it breaks the limits of its own option. Only a
+/// default that is written out can be checked, and not a constant.
+priv fn check_default(at: str, written: std.meta.Default, limits: Bounds) fails { std.meta.Refused } {
+    let std.meta.Default.Literal { value } = written else { return }
+    if value is std.meta.Literal.Str { value: text } {
+        let n = characters(text)
+        if n < (limits.min_length ?? 0) || n > (limits.max_length ?? n) {
+            fail refuse(at, "the default has more or fewer characters than `min_length` and `max_length` allow")
+        }
+        return
+    }
+    let number = match value {
+        std.meta.Literal.I64 { value: n } => n.to_f64(),
+        std.meta.Literal.U64 { value: n } => n.to_f64(),
+        std.meta.Literal.Int { low, .. } => low.to_i64().to_f64(),
+        std.meta.Literal.F64 { bits } | std.meta.Literal.Float { bits } => std.f64.from_bits(bits),
+        _ => return,
+    }
+    if limits.min is .Some(min) && number < min.to_f64() || limits.max is .Some(max) && number > max.to_f64() {
+        fail refuse(at, "the default isn't between `min` and `max`")
+    }
+}
+
+/// The largest whole number that Discord can represent exactly.
+priv const MAX_WHOLE: i64 = 9_007_199_254_740_991
+
+/// The attributes of an option as [[add_option]] reads them.
+priv fn option_details(s: std.meta.Schema, at: str, attrs: Vec<std.meta.AttrArg>, kind: Kind) -> Bounds
+    fails { std.meta.Refused } {
+    let keys = match kind {
+        .Text => "name min_length max_length autocomplete",
+        .Whole | .Natural | .Decimal => "name min max autocomplete",
+        .Channel => "name channels",
+        .Attachment => "name file_types",
+        .Message => fail refuse(
+            at,
+            "an option can't be a message: use `@discord.SlashCommand(menu: .Message)` on the command, or take a link as `str`",
+        ),
+        .OtherId => fail refuse(at, "Discord has no option for this id: take it as a `str`"),
+        .ChannelId => "name channels",
+        // A type of the bot's own may be anything.
+        .Other => "name min max min_length max_length autocomplete",
+        _ => "name",
+    }
+    only_allows(at, attrs, keys, "an option of this type")?
+    let out = Bounds {}
+    let has_min = std.meta.has_attr(attrs, "min")?
+    let has_max = std.meta.has_attr(attrs, "max")?
+    let min = std.meta.attr_int(attrs, "min", 0)?
+    let max = std.meta.attr_int(attrs, "max", MAX_WHOLE)?
+    if min < - MAX_WHOLE || max > MAX_WHOLE || min > max && (has_min || kind is .Natural) || kind is .Natural && min < 0 {
+        fail refuse(at, "no number fits between `min` and `max`")
+    }
+    if has_min || kind is .Natural { out.min = .Some(min) }
+    if has_max { out.max = .Some(max) }
+    let shortest = natural(at, attrs, "min_length", 6000)?
+    let longest = natural(at, attrs, "max_length", 6000)?
+    if std.meta.has_attr(attrs, "max_length")? {
+        if longest == 0 || shortest > longest { fail refuse(at, "no text fits between `min_length` and `max_length`") }
+        out.max_length = .Some(longest)
+    }
+    if shortest > 0 { out.min_length = .Some(shortest) }
+    out.autocomplete = std.meta.attr_bool(attrs, "autocomplete")?
+    if std.meta.has_attr(attrs, "channels")? { out.channels = channel_names(s, at, attrs)? }
+    if std.meta.has_attr(attrs, "file_types")? { out.file_types = file_types_of(at, attrs)? }
+    out
+}
+
+priv fn file_types_of(at: str, attrs: Vec<std.meta.AttrArg>) -> Vec<str> fails { std.meta.Refused } {
+    let types = [t.clone() for t in std.meta.attr_str(attrs, "file_types", "")?.split(" ") if !t.is_empty()]
+    if types.is_empty() || types.len() > 10 { fail refuse(at, "name 1 to 10 file types") }
+    for t in types {
+        if t != "image" && t != "video" && t != "audio" && !(t.starts_with(".") && t.len() > 1) {
+            fail refuse(at, "`$t` isn't a file type: write `image`, `video`, `audio` or an ending such as `.pdf`")
+        }
+    }
+    types
+}
+
+// Writing the code.
+
+@budget(max_steps: 400000000)
+pub fn discord.internal.derive_command(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { command_plan(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}
+
+priv fn command_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let at = info.name
+    let b = std.meta.builder(s)
+    let own = std.meta.named_ty(mut b, s.target)
+    let this = s.trait_def
+    match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let head = head_of(s, at, info.doc)?
+            if head.menu > 0 { return target_plan(s, move b, own, head, at, fields)? }
+            let options = option_specs(s, fields, at)?
+            let list = options_body(mut b, s, head, options)?
+            let read = read_body(mut b, s, own, options)?
+            let rules = command_rules_of(mut b, s, head.rules)?
+            let typing = command_rules_of(mut b, s, head.rules)?
+            let events = events_of(mut b, s, own, head)?
+            std.meta.items(
+                b,
+                [
+                    implement(this, own, [("command", list), ("read", read), ("rules", rules), ("typing", typing)]),
+                    events,
+                ],
+            )
+        },
+        std.meta.DefShape.Enum { variants, .. } => {
+            let head = head_of(s, at, info.doc)?
+            if head.menu > 0 { fail refuse(at, "a command in a menu has no subcommands") }
+            let subs = sub_specs(s, at, variants)?
+            let list = subs_body(mut b, s, head, subs)?
+            let read = read_sub_body(mut b, s, subs)?
+            let arms: Vec<std.meta.MatchArm> = []
+            let within = std.meta.declared_use(s, "discord.internal.rules_within")?
+            for c in subs {
+                let ty = c.ty
+                let held = std.meta.local(mut b, "g_inner")
+                let level = std.meta.param(mut b, 1)
+                let outer = command_rules_of(mut b, s, head.rules)?
+                arms.push(holding_arm(
+                    mut b, s, c.variant, quote { $within($this.rules::<$ty>($held, $level + 1), $outer) },
+                ))
+            }
+            let rules = rules_match(mut b, s, arms, subs.len())?
+            let typing = typing_body(mut b, s, head, subs)?
+            let events = events_of(mut b, s, own, head)?
+            std.meta.items(
+                b,
+                [
+                    implement(this, own, [("command", list), ("read", read), ("rules", rules), ("typing", typing)]),
+                    events,
+                ],
+            )
+        },
+        _ => fail refuse("", COMMAND_HOW),
+    }
+}
+
+/// A command in the menu of users or messages.
+priv fn target_plan(
+    s: std.meta.Schema,
+    move b: std.meta.Builder,
+    own: std.meta.Ty,
+    head: Head,
+    at: str,
+    fields: Vec<std.meta.Field>,
+) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    if fields.len() != 1 { fail refuse(at, "a menu command has one field, for what it was used on") }
+    let ty = fields[0].ty
+    let kind = kind_of(s, at, ty)?
+    if head.menu == 2 {
+        if kind != .Message { fail refuse(at, "a command in the menu of messages gets a `discord.Message`") }
+    } else if kind != .User && kind != .Member { fail refuse(at, "a command in the menu of users gets a `discord.User` or `discord.Member`") }
+    let list = options_body(mut b, s, head, [])?
+    let read_target = std.meta.declared_use(s, "discord.internal.read_target")?
+    let data = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit {
+        name: fields[0].name.clone(), value: quote { $read_target::<$ty>($data)? },
+    }]
+    let made = std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: inits })
+    let read: std.meta.Expr = quote { std.Option.Some { value: $made } }
+    let rules = command_rules_of(mut b, s, head.rules)?
+    let typing = command_rules_of(mut b, s, head.rules)?
+    let events = events_of(mut b, s, own, head)?
+    std.meta.items(
+        b,
+        [
+            implement(s.trait_def, own, [("command", list), ("read", read), ("rules", rules), ("typing", typing)]),
+            events,
+        ],
+    )
+}
+
+/// The key that [[discord.internal.command_key]] has for the command.
+priv fn key_of(head: Head) -> str {
+    match head.menu { 1 => "user/${head.name}", 2 => "message/${head.name}", _ => head.name.clone() }
+}
+
+/// `impl discord.Events`, so that the enum of the bot can hold the command.
+priv fn events_of(mut b: std.meta.Builder, s: std.meta.Schema, own: std.meta.Ty, head: Head) -> std.meta.Item
+    fails { std.meta.Refused } {
+    let this = s.trait_def
+    let all: std.meta.Expr = quote { [$this.command::<$own>()] }
+    let none = std.meta.declared_use(s, "discord.internal.no_ids")?
+    let no_ids: std.meta.Expr = quote { $none() }
+    let no: std.meta.Expr = quote { false }
+    let key = key_of(head)
+    let typing_rules = std.meta.declared_use(s, "discord.internal.typing_rules")?
+    let data = std.meta.param(mut b, 0)
+    let typing: std.meta.Expr = quote { $typing_rules::<$own>($data, $key) }
+    let read_command = std.meta.declared_use(s, "discord.internal.read_command")?
+    let event = std.meta.param(mut b, 0)
+    let read: std.meta.Expr = quote { $read_command::<$own>($event, $key)? }
+    let x = std.meta.param(mut b, 0)
+    let rules: std.meta.Expr = quote { $this.rules::<$own>($x, 0) }
+    implement(
+        std.meta.declared_use(s, "discord.Events")?, own,
+        [
+            ("commands", all), ("ids", no_ids), ("completes", no), ("autocomplete_rules", typing), ("read", read),
+            ("rules", rules),
+        ],
+    )
+}
+
+priv fn implement(trait_def: std.meta.Def, own: std.meta.Ty, fns: Vec<(str, std.meta.Expr)>) -> std.meta.Item {
+    std.meta.Item.Impl {
+        trait_def, self_type: own,
+        fns: [std.meta.ImplFn { name: f.0.clone(), overflow: .Default, body: f.1 } for f in fns],
+    }
+}
+
+/// `let c = new_command(..); <steps>; c`
+priv fn command_block(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    head: Head,
+    move steps: Vec<std.meta.Expr>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let new_command = std.meta.declared_use(s, "discord.internal.new_command")?
+    let command_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "discord.Command")?)
+    let name = head.name
+    let description = head.description
+    let menu = head.menu
+    let flags = head.flags
+    let permissions = head.rules.permissions
+    let made: std.meta.Expr = quote { $new_command($name, $description, $menu, $flags, $permissions) }
+    let tail = std.meta.local(mut b, "c")
+    let block = std.meta.block_tail(mut b, steps, tail)
+    std.meta.let_expr(mut b, "c", command_ty, made, block)
+}
+
+priv fn options_body(mut b: std.meta.Builder, s: std.meta.Schema, head: Head, options: Vec<OptionSpec>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let add_option = std.meta.declared_use(s, "discord.internal.add_option")?
+    let steps: Vec<std.meta.Expr> = []
+    for o in options {
+        let c = std.meta.local(mut b, "c")
+        let ty = o.ty
+        let name = o.name
+        let help = o.description
+        let more = limits_expr(mut b, s, o.more)?
+        steps.push(quote { $add_option::<$ty>(mut $c, $name, $help, $more) })
+    }
+    command_block(mut b, s, head, move steps)?
+}
+
+priv fn subs_body(mut b: std.meta.Builder, s: std.meta.Schema, head: Head, subs: Vec<SubSpec>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let add_subcommand = std.meta.declared_use(s, "discord.internal.add_subcommand")?
+    let steps: Vec<std.meta.Expr> = []
+    for sub in subs {
+        let c = std.meta.local(mut b, "c")
+        let ty = sub.ty
+        let name = sub.name
+        steps.push(quote { $add_subcommand::<$ty>(mut $c, $name) })
+    }
+    command_block(mut b, s, head, move steps)?
+}
+
+/// `match inner { .Some(x) => .Some(Target.variant(x)), _ => otherwise }`
+priv fn wrap_found(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    inner: std.meta.Expr,
+    variant: str,
+    otherwise: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let bound = std.meta.bind_pat(mut b, "g_inner")
+    let some = std.meta.push_pat(
+        mut b,
+        std.meta.PatNode.Variant {
+            ty: std.meta.declared_use(s, "std.Option")?, variant: "Some",
+            fields: [std.meta.PatField { name: "value", pat: bound }],
+        },
+    )
+    let held = std.meta.local(mut b, "g_inner")
+    let wrapped = std.meta.positional_variant(mut b, s.target, variant, [std.meta.FieldInit { name: "0", value: held }])
+    let found: std.meta.Expr = quote { std.Option.Some { value: $wrapped } }
+    let other = std.meta.wild_pat(mut b)
+    let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, some, found), std.meta.arm(mut b, other, otherwise)]
+    std.meta.match_expr(mut b, inner, arms)
+}
+
+/// `let made = Ban { who: read_option(data, "who")?, .. }; if is_given(data, "days") { made.days = .. }; .Some(made)`
+///
+/// What isn't filled in keeps the default of its field.
+priv fn read_body(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    own: std.meta.Ty,
+    options: Vec<OptionSpec>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let read_option = std.meta.declared_use(s, "discord.internal.read_option")?
+    let read_optional = std.meta.declared_use(s, "discord.internal.read_optional")?
+    let is_given = std.meta.declared_use(s, "discord.internal.is_given")?
+    let inits: Vec<std.meta.FieldInit> = []
+    let steps: Vec<std.meta.Expr> = []
+    for o in options {
+        let data = std.meta.param(mut b, 0)
+        let ty = o.ty
+        let name = o.name
+        match o.fill {
+            .Must => inits.push(std.meta.FieldInit {
+                name: o.field.clone(), value: quote { $read_option::<$ty>($data, $name)? },
+            }),
+            .OrNothing => inits.push(std.meta.FieldInit {
+                name: o.field.clone(), value: quote { $read_optional::<$ty>($data, $name)? },
+            }),
+            .OrDefault => {
+                let made = std.meta.local(mut b, "made")
+                let place = std.meta.field_expr(mut b, made, o.field)
+                let assign = std.meta.push_expr(
+                    mut b, .Assign { place, value: quote { $read_option::<$ty>($data, $name)? } },
+                )
+                let nothing = std.meta.unit(mut b)
+                let given: std.meta.Expr = quote { $is_given($data, $name) }
+                steps.push(std.meta.if_expr(mut b, given, assign, nothing))
+            },
+        }
+    }
+    let start = std.meta.push_expr(mut b, .StructInit { ty: s.target, type_args: [], fields: inits })
+    let done = std.meta.local(mut b, "made")
+    let block = std.meta.block_tail(mut b, steps, quote { std.Option.Some { value: $done } })
+    std.meta.let_expr(mut b, "made", own, start, block)
+}
+
+/// `match command_key(data, level + 1) { "show" => .Some(Note.Show(read(data, level + 1)?)), .., _ => .None }`
+priv fn read_sub_body(mut b: std.meta.Builder, s: std.meta.Schema, subs: Vec<SubSpec>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let this = s.trait_def
+    let arms: Vec<std.meta.MatchArm> = []
+    for c in subs {
+        let ty = c.ty
+        let data = std.meta.param(mut b, 0)
+        let level = std.meta.param(mut b, 1)
+        let inner: std.meta.Expr = quote { $this.read::<$ty>($data, $level + 1)? }
+        let pat = std.meta.str_pat(mut b, c.name)
+        let found = wrap_found(mut b, s, inner, c.variant, quote { std.Option.None })?
+        arms.push(std.meta.arm(mut b, pat, found))
+    }
+    let other = std.meta.wild_pat(mut b)
+    arms.push(std.meta.arm(mut b, other, quote { std.Option.None }))
+    sub_match(mut b, s, arms)?
+}
+
+/// Looks up the subcommand by its name alone, because what is typed so far can't be read yet.
+priv fn typing_body(mut b: std.meta.Builder, s: std.meta.Schema, head: Head, subs: Vec<SubSpec>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let this = s.trait_def
+    let within = std.meta.declared_use(s, "discord.internal.rules_within")?
+    let arms: Vec<std.meta.MatchArm> = []
+    for c in subs {
+        let ty = c.ty
+        let data = std.meta.param(mut b, 0)
+        let level = std.meta.param(mut b, 1)
+        let outer = command_rules_of(mut b, s, head.rules)?
+        let pat = std.meta.str_pat(mut b, c.name)
+        arms.push(std.meta.arm(mut b, pat, quote { $within($this.typing::<$ty>($data, $level + 1), $outer) }))
+    }
+    let other = std.meta.wild_pat(mut b)
+    let own = command_rules_of(mut b, s, head.rules)?
+    arms.push(std.meta.arm(mut b, other, own))
+    sub_match(mut b, s, arms)?
+}
+
+priv fn sub_match(mut b: std.meta.Builder, s: std.meta.Schema, arms: Vec<std.meta.MatchArm>) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let command_key = std.meta.declared_use(s, "discord.internal.command_key")?
+    let data = std.meta.param(mut b, 0)
+    let level = std.meta.param(mut b, 1)
+    let key: std.meta.Expr = quote { $command_key($data, $level + 1) }
+    std.meta.match_expr(mut b, key, arms)
+}
+
+/// The rules of a command itself, in a function whose second parameter is the level.
+priv fn command_rules_of(mut b: std.meta.Builder, s: std.meta.Schema, r: RuleSpec) -> std.meta.Expr
+    fails { std.meta.Refused } {
+    let rules = std.meta.declared_use(s, "discord.internal.command_rules")?
+    let flags = r.flags
+    let permissions = r.permissions
+    let level = std.meta.param(mut b, 1)
+    quote { $rules($flags, $permissions, $level) }
+}
+
+/// The arm for a variant whose rules aren't empty.
+priv fn rule_arm(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    variant: str,
+    r: RuleSpec,
+    mut arms: Vec<std.meta.MatchArm>,
+) fails { std.meta.Refused } {
+    if r.is_empty() { return }
+    let flags = r.flags
+    let permissions = r.permissions
+    let rules = std.meta.declared_use(s, "discord.internal.rules")?
+    let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: s.target, variant: variant.clone(), fields: [] })
+    let body: std.meta.Expr = quote { $rules($flags, $permissions) }
+    arms.push(std.meta.arm(mut b, pat, body))
+}
+
+/// The arm for a variant that holds something with rules of its own. `body` has it as `g_inner`.
+priv fn holding_arm(mut b: std.meta.Builder, s: std.meta.Schema, variant: str, body: std.meta.Expr)
+    -> std.meta.MatchArm {
+    let bound = std.meta.bind_pat(mut b, "g_inner")
+    let pat = std.meta.push_pat(
+        mut b,
+        std.meta.PatNode.Variant {
+            ty: s.target, variant: variant.clone(), fields: [std.meta.PatField { name: "0", pat: bound }],
+        },
+    )
+    std.meta.arm(mut b, pat, body)
+}
+
+priv fn rules_match(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    move arms: Vec<std.meta.MatchArm>,
+    variants: u64,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let rules = std.meta.declared_use(s, "discord.internal.rules")?
+    let none: std.meta.Expr = quote { $rules(0u64, 0u64) }
+    if arms.is_empty() { return none }
+    if arms.len() < variants {
+        let other = std.meta.wild_pat(mut b)
+        arms.push(std.meta.arm(mut b, other, none))
+    }
+    let x = std.meta.param(mut b, 0)
+    std.meta.match_expr(mut b, x, arms)
+}

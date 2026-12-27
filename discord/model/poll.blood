@@ -1,0 +1,11 @@
+/// Polls.
+namespace discord
+
+/// A poll with a question and answers.
+pub fn NewPoll.new(question: str) -> NewPoll { NewPoll { question: PollMedia { text: .Some(question.clone()) } } }
+
+/// Adds an answer. There can be ten.
+pub fn NewPoll.with_answer(move p: NewPoll, text: str) -> NewPoll {
+    p.answers.push(NewPollAnswer { poll_media: PollMedia { text: .Some(text.clone()) } })
+    p
+}

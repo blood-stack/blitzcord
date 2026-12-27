@@ -1,0 +1,40 @@
+/// Sends each generated request.
+///
+/// Written by `tools/api`. Change its rules instead of this file.
+namespace discord.rest_tests
+
+test "every generated request goes where Discord describes it" {
+    provide { Simulated, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let api = discord.rest.FakeApi.new()
+        defer api.close()
+        let client = api.client()?
+        defer client.close()
+        api.reply("POST /applications/2/attachment", .Json(r#"{"attachment":{"id":"1","filename":"x","size":1,"url":"x","proxy_url":"x","width":1,"height":1,"duration_secs":1.5,"waveform":"x","description":"x","content_type":"x","ephemeral":true,"flags":1,"placeholder":"x","placeholder_version":1,"title":"x","application":{"id":"1","name":"x","icon":"x","description":"x","type":4,"flags":1,"flags_new":"8","verify_key":"x"},"clip_created_at":"2026-01-01T00:00:00+00:00","clip_participants":[{"id":"1","username":"x","avatar":"x","discriminator":"x","public_flags":1,"flags":1,"global_name":"x","primary_guild":{"identity_guild_id":"1","identity_enabled":true,"tag":"x","badge":"x"}}]}}"#))
+        let _ = client.upload_application_attachment(discord.ApplicationId.new(2), discord.File.new("a.png", [65]))?
+        api.reply("GET /guilds/2/new-member-welcome", .Json(r#"{"guild_id":"1","enabled":true,"welcome_message":{"author_ids":["1"],"message":"x"},"new_member_actions":[{"channel_id":"1","action_type":0,"title":"x","description":"x","emoji":{"id":"1","name":"x","animated":true},"icon":"x"}],"resource_channels":[{"channel_id":"1","title":"x","emoji":{"id":"1","name":"x","animated":true},"icon":"x","description":"x"}]}"#))
+        let _ = client.get_server_guide(discord.GuildId.new(2))?
+        api.reply("GET /guilds/2/scheduled-events/3/users/counts", .Json(r#"{"guild_scheduled_event_count":1,"guild_scheduled_event_exception_counts":{"a":1}}"#))
+        let _ = client.get_scheduled_event_user_counts(discord.GuildId.new(2), discord.ScheduledEventId.new(3), discord.rest.ScheduledEventUserCountsQuery { guild_scheduled_event_exception_ids: [discord.Snowflake.new(5)] })?
+        api.reply("GET /guilds/2/scheduled-events/3/4/users", .Json(r#"[{"guild_scheduled_event_id":"1","guild_scheduled_event_exception_id":"1","user_id":"1","user":{"id":"1","username":"x","avatar":"x","discriminator":"x","public_flags":1,"flags":1,"bot":true,"system":true,"banner":"x","accent_color":1,"global_name":"x","avatar_decoration_data":{"asset":"x","sku_id":"1"},"collectibles":{"nameplate":{"sku_id":"1","asset":"x","label":"x","palette":"crimson"}},"primary_guild":{"identity_guild_id":"1","identity_enabled":true,"tag":"x","badge":"x"}},"member":{"avatar":"x","avatar_decoration_data":{"asset":"x","sku_id":"1"},"banner":"x","communication_disabled_until":"2026-01-01T00:00:00+00:00","flags":1,"joined_at":"2026-01-01T00:00:00+00:00","nick":"x","pending":true,"premium_since":"2026-01-01T00:00:00+00:00","roles":["1"],"collectibles":{"nameplate":{"sku_id":"1","asset":"x","label":"x","palette":"crimson"}},"user":{"id":"1","username":"x","avatar":"x","discriminator":"x","public_flags":1,"flags":1,"global_name":"x","primary_guild":{"identity_guild_id":"1","identity_enabled":true,"tag":"x","badge":"x"}},"mute":true,"deaf":true},"response":0}]"#))
+        let _ = client.get_scheduled_event_exception_users(discord.GuildId.new(2), discord.ScheduledEventId.new(3), discord.Snowflake.new(4), discord.rest.ScheduledEventExceptionUsersQuery { with_member: .Some(true), limit: .Some(6), before: .Some(discord.Snowflake.new(7)), after: .Some(discord.Snowflake.new(8)) })?
+        api.reply("GET /oauth2/keys", .Json(r#"{"keys":[{"kty":"x","use":"x","kid":"x","n":"x","e":"x","alg":"x"}]}"#))
+        let _ = client.get_oauth2_keys()?
+        api.reply("GET /oauth2/userinfo", .Json(r#"{"sub":"x","email":"x","email_verified":true,"preferred_username":"x","nickname":"x","picture":"x","locale":"x"}"#))
+        let _ = client.get_openid_user()?
+        api.reply("GET /users/@me/applications/2/entitlements", .Json(r#"[{"id":"1","sku_id":"1","application_id":"1","user_id":"1","guild_id":"1","deleted":true,"starts_at":"2026-01-01T00:00:00+00:00","ends_at":"2026-01-01T00:00:00+00:00","type":8,"fulfilled_at":"2026-01-01T00:00:00+00:00","fulfillment_status":0,"consumed":true,"gifter_user_id":"1","parent_id":"1"}]"#))
+        let _ = client.get_current_user_entitlements(discord.ApplicationId.new(2), discord.rest.CurrentUserEntitlementsQuery { sku_ids: [discord.SkuId.new(5)], exclude_consumed: .Some(true) })?
+        client.execute_github_webhook(discord.WebhookId.new(2), discord.Token.new("tok"), r#"{"a":1}"#, discord.rest.GithubWebhookQuery { wait: .Some(true), thread_id: .Some(discord.ChannelId.new(6)) })?
+        client.execute_slack_webhook(discord.WebhookId.new(2), discord.Token.new("tok"), r#"{"a":1}"#, discord.rest.SlackWebhookQuery { wait: .Some(true), thread_id: .Some(discord.ChannelId.new(6)) })?
+        assert called(api) == std.text.join([
+            "POST /applications/2/attachment",
+            "GET /guilds/2/new-member-welcome",
+            "GET /guilds/2/scheduled-events/3/users/counts?guild_scheduled_event_exception_ids=5",
+            "GET /guilds/2/scheduled-events/3/4/users?with_member=true&limit=6&before=7&after=8",
+            "GET /oauth2/keys",
+            "GET /oauth2/userinfo",
+            "GET /users/@me/applications/2/entitlements?sku_ids=5&exclude_consumed=true",
+            "POST /webhooks/2/tok/github?wait=true&thread_id=6",
+            "POST /webhooks/2/tok/slack?wait=true&thread_id=6",
+        ], "\n")
+    }
+}

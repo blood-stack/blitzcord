@@ -1,0 +1,160 @@
+/// The requests that need no more than their address and options.
+///
+/// Written by `tools/api`. Change its rules instead of this file.
+namespace discord.rest
+
+/// Uploads a picture for the invitation to an activity.
+pub fn Client.upload_application_attachment(
+    c: Client,
+    app: discord.ApplicationId,
+    file: discord.File,
+) -> discord.ActivitiesAttachment needs { Io } fails { discord.Error } {
+    change(c, route_of(.Post, "/applications/$app/attachment"), files: [file.clone()], file_field: "file")?
+}
+
+/// What new members see in the server's guide.
+pub fn Client.get_server_guide(c: Client, guild: discord.GuildId) -> Option<discord.ServerGuide>
+    needs { Io } fails { discord.Error } {
+    let r = route_of(.Get, "/guilds/$guild/new-member-welcome")
+    let answer = client_send(c, r)?
+    if answer.body.is_empty() { .None } else { .Some(read(r, answer)?) }
+}
+
+/// What [[Client.get_scheduled_event_user_counts]] can be asked for.
+@derive(Eq, Show)
+pub struct ScheduledEventUserCountsQuery {
+    /// List of scheduled event exception ids to get user counts for.
+    pub guild_scheduled_event_exception_ids: Vec<discord.Snowflake> = [],
+}
+
+priv fn scheduled_event_user_counts_query(path: str, q: ScheduledEventUserCountsQuery) -> str {
+    let out = ""
+    if !q.guild_scheduled_event_exception_ids.is_empty() { out.push("&guild_scheduled_event_exception_ids=${std.text.join(["$x" for x in q.guild_scheduled_event_exception_ids], ",")}") }
+    with_query(path, out)
+}
+
+/// How many people are interested in a scheduled event, also for its single dates.
+pub fn Client.get_scheduled_event_user_counts(
+    c: Client,
+    guild: discord.GuildId,
+    event: discord.ScheduledEventId,
+    query: ScheduledEventUserCountsQuery = ScheduledEventUserCountsQuery {},
+) -> discord.ScheduledEventUserCount needs { Io } fails { discord.Error } {
+    fetch(c, scheduled_event_user_counts_query("/guilds/$guild/scheduled-events/$event/users/counts", query))?
+}
+
+/// What [[Client.get_scheduled_event_exception_users]] can be asked for.
+@derive(Copy, Eq, Show)
+pub struct ScheduledEventExceptionUsersQuery {
+    /// Include guild member data if it exists.
+    pub with_member: Option<bool> = .None,
+    /// Number of users to return (up to maximum 100).
+    pub limit: Option<u64> = .None,
+    /// Consider only users before given user id.
+    pub before: Option<discord.Snowflake> = .None,
+    /// Consider only users after given user id.
+    pub after: Option<discord.Snowflake> = .None,
+}
+
+priv fn scheduled_event_exception_users_query(path: str, q: ScheduledEventExceptionUsersQuery) -> str {
+    let out = ""
+    if q.with_member is .Some(x) { out.push("&with_member=$x") }
+    if q.limit is .Some(x) { out.push("&limit=$x") }
+    if q.before is .Some(x) { out.push("&before=$x") }
+    if q.after is .Some(x) { out.push("&after=$x") }
+    with_query(path, out)
+}
+
+/// Who is interested in one date of a repeating event.
+pub fn Client.get_scheduled_event_exception_users(
+    c: Client,
+    guild: discord.GuildId,
+    event: discord.ScheduledEventId,
+    exception: discord.Snowflake,
+    query: ScheduledEventExceptionUsersQuery = ScheduledEventExceptionUsersQuery {},
+) -> Vec<discord.ScheduledEventUser> needs { Io } fails { discord.Error } {
+    fetch(c, scheduled_event_exception_users_query("/guilds/$guild/scheduled-events/$event/$exception/users", query))?
+}
+
+/// The keys that Discord signs OpenID Connect tokens with. Works without a bot.
+pub fn Client.get_oauth2_keys(c: Client) -> discord.OAuth2Keys needs { Io } fails { discord.Error } {
+    change(c, route_of(.Get, "/oauth2/keys"), auth: .Public)?
+}
+
+/// The user, as OpenID Connect describes people.
+pub fn Client.get_openid_user(c: Client) -> discord.OpenIdUser needs { Io } fails { discord.Error } {
+    fetch(c, "/oauth2/userinfo")?
+}
+
+/// What [[Client.get_current_user_entitlements]] can be asked for.
+@derive(Eq, Show)
+pub struct CurrentUserEntitlementsQuery {
+    pub sku_ids: Vec<discord.SkuId> = [],
+    pub exclude_consumed: Option<bool> = .None,
+}
+
+priv fn current_user_entitlements_query(path: str, q: CurrentUserEntitlementsQuery) -> str {
+    let out = ""
+    if !q.sku_ids.is_empty() { out.push("&sku_ids=${std.text.join(["$x" for x in q.sku_ids], ",")}") }
+    if q.exclude_consumed is .Some(x) { out.push("&exclude_consumed=$x") }
+    with_query(path, out)
+}
+
+/// What the user has bought from an app. Needs a client made with [[Client.bearer]].
+pub fn Client.get_current_user_entitlements(
+    c: Client,
+    app: discord.ApplicationId,
+    query: CurrentUserEntitlementsQuery = CurrentUserEntitlementsQuery {},
+) -> Vec<discord.Entitlement> needs { Io } fails { discord.Error } {
+    fetch(c, current_user_entitlements_query("/users/@me/applications/$app/entitlements", query))?
+}
+
+/// What [[Client.execute_github_webhook]] can be asked for.
+@derive(Copy, Eq, Show)
+pub struct GithubWebhookQuery {
+    pub wait: Option<bool> = .None,
+    pub thread_id: Option<discord.ChannelId> = .None,
+}
+
+priv fn github_webhook_query(path: str, q: GithubWebhookQuery) -> str {
+    let out = ""
+    if q.wait is .Some(x) { out.push("&wait=$x") }
+    if q.thread_id is .Some(x) { out.push("&thread_id=$x") }
+    with_query(path, out)
+}
+
+/// Posts one of GitHub's webhook events, as GitHub sends it. Works without a bot.
+pub fn Client.execute_github_webhook(
+    c: Client,
+    webhook: discord.WebhookId,
+    token: discord.Token,
+    json: str,
+    query: GithubWebhookQuery = GithubWebhookQuery {},
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Post, github_webhook_query("/webhooks/$webhook/${safe_token(token)?}/github", query)), json: json.clone(), auth: .Public)?
+}
+
+/// What [[Client.execute_slack_webhook]] can be asked for.
+@derive(Copy, Eq, Show)
+pub struct SlackWebhookQuery {
+    pub wait: Option<bool> = .None,
+    pub thread_id: Option<discord.ChannelId> = .None,
+}
+
+priv fn slack_webhook_query(path: str, q: SlackWebhookQuery) -> str {
+    let out = ""
+    if q.wait is .Some(x) { out.push("&wait=$x") }
+    if q.thread_id is .Some(x) { out.push("&thread_id=$x") }
+    with_query(path, out)
+}
+
+/// Posts a message in the format of Slack's webhooks. Works without a bot.
+pub fn Client.execute_slack_webhook(
+    c: Client,
+    webhook: discord.WebhookId,
+    token: discord.Token,
+    json: str,
+    query: SlackWebhookQuery = SlackWebhookQuery {},
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Post, slack_webhook_query("/webhooks/$webhook/${safe_token(token)?}/slack", query)), json: json.clone(), auth: .Public)?
+}

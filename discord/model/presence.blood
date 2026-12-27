@@ -1,0 +1,54 @@
+/// Who is online and what they are doing.
+namespace discord
+
+/// The dot next to a user's name.
+@derive(Copy, Eq, Show)
+pub enum Status { Online, Idle, DoNotDisturb, Invisible }
+
+/// The bot's status, and what it is doing.
+///
+/// ```blood
+/// discord.Presence.new(.Online).with_activity(.Watching, "the build")
+/// ```
+@derive(Eq, Show)
+pub struct Presence {
+    pub status: Status = .Online,
+    pub activity: Option<(ActivityType, str)> = .None,
+    /// Of the stream on Twitch or YouTube, for [[ActivityType.Streaming]].
+    pub url: str = "",
+}
+
+/// A status without an activity.
+pub fn Presence.new(status: Status) -> Presence { Presence { status } }
+
+/// Shows what the bot is doing next to its name.
+pub fn Presence.with_activity(move p: Presence, kind: ActivityType, name: str, url: str = "") -> Presence {
+    p.activity = .Some((kind, name.clone()))
+    p.url = url.clone()
+    p
+}
+
+/// The presence as the gateway takes it.
+pub fn Presence.to_body(p: Presence) -> str {
+    let status = match p.status {
+        .Online => "online",
+        .Idle => "idle",
+        .DoNotDisturb => "dnd",
+        .Invisible => "invisible",
+    }
+    let activities = match p.activity {
+        .None => "[]",
+        .Some(a) => {
+            let name = std.json.encode(a.1)
+            let kind = a.0.code()
+            // Discord shows the state of a custom activity, and the name of any other.
+            let url = if p.url.is_empty() { "" } else { ",\"url\":${std.json.encode(p.url)}" }
+            "[{\"name\":$name,\"type\":$kind,\"state\":${if kind == 4 { name } else { "null" }}$url}]"
+        },
+    }
+    "{\"since\":null,\"activities\":$activities,\"status\":\"$status\",\"afk\":false}"
+}
+
+/// A user of whom Discord only sends the id for sure.
+@derive(Copy, Eq, Show, std.Json)
+pub struct OnlyUserId { pub id: UserId }

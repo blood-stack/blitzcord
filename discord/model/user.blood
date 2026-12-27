@@ -1,0 +1,50 @@
+/// People and their membership of servers.
+namespace discord
+
+/// The name people see: the display name, or else the username.
+pub fn User.display_name(u: User) -> str { u.global_name.clone() ?? u.username.clone() }
+
+/// Text that pings this user.
+pub fn User.mention(u: User) -> str { user_mention(u.id) }
+
+/// Where the avatar's image is, or the default one's.
+pub fn User.avatar_url(u: User) -> str {
+    if u.avatar is .Some(hash) { return cdn_url("avatars/${u.id}", hash) }
+    let number = std.num.parse_u64(u.discriminator) ?? 0
+    "https://cdn.discordapp.com/embed/avatars/${if number == 0 { (u.id.get() >> 22) % 6 } else { number % 5 }}.png"
+}
+
+/// The banner's address. Only for users that were asked for by id.
+pub fn User.banner_url(u: User) -> Option<str> { picture("banners/${u.id}", u.banner) }
+
+/// The member's name in this server: the nickname, or else the user's name.
+pub fn Member.display_name(m: Member) -> str {
+    if m.nick is .Some(nick) { return nick.clone() }
+    match m.user { .Some(u) => u.display_name(), .None => "" }
+}
+
+/// Where the picture for a hash is. Hashes of animated ones start with `a_`.
+priv fn cdn_url(place: str, hash: str) -> str {
+    "https://cdn.discordapp.com/$place/$hash.${if hash.starts_with("a_") { "gif" } else { "png" }}"
+}
+
+/// The address of a picture, if there is one.
+priv fn picture(place: str, hash: Option<str>) -> Option<str> {
+    match hash { .Some(h) => .Some(cdn_url(place, h)), .None => .None }
+}
+
+/// The banner for this server's profile, or else the user's own.
+pub fn Member.banner_url(m: Member, guild: GuildId) -> Option<str> {
+    let .Some(u) = m.user else { return .None }
+    if m.banner.is_some() { picture("guilds/$guild/users/${u.id}/banners", m.banner) } else { u.banner_url() }
+}
+
+/// Where the image of the member's avatar is: the one for this server, or else the user's. `.None`
+/// if `user` is missing.
+pub fn Member.avatar_url(m: Member, guild: GuildId) -> Option<str> {
+    let .Some(u) = m.user else { return .None }
+    match m.avatar {
+        .Some(hash) => .Some(cdn_url("guilds/$guild/users/${u.id}/avatars", hash)),
+        .None => .Some(u.avatar_url()),
+    }
+}

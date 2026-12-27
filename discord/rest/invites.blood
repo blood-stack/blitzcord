@@ -1,0 +1,61 @@
+/// Invites by their code.
+namespace discord.rest
+
+/// The users that an invite is for, if it is only for some.
+pub fn Client.get_invite_target_users(c: Client, code: str) -> Vec<discord.UserId>
+    needs { Io } fails { discord.Error } {
+    // Discord answers with a CSV file here: a header, then one id per line.
+    let text = c.request(.Get, "/invites/${encoded(code)}/target-users")?
+    let users: Vec<discord.UserId> = []
+    for line in text.split("
+") { if (try discord.UserId.from_str(line.trim())) is .Ok(id) { users.push(id) } }
+    users
+}
+
+/// The invite.
+pub fn Client.get_invite(c: Client, code: str) -> discord.Invite needs { Io } fails { discord.Error } {
+    fetch(c, "/invites/${encoded(code)}?with_counts=true")?
+}
+
+/// Deletes the invite.
+pub fn Client.delete_invite(c: Client, code: str, reason: str = "") needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/invites/${encoded(code)}"), reason: reason.clone())?
+}
+
+/// Lets another user accept an invite that is only for some.
+pub fn Client.add_invite_target_user(c: Client, code: str, user: discord.UserId) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Put, "/invites/${encoded(code)}/target-users/$user"))?
+}
+
+/// Takes a user off an invite that is only for some.
+pub fn Client.remove_invite_target_user(c: Client, code: str, user: discord.UserId)
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/invites/${encoded(code)}/target-users/$user"))?
+}
+
+/// Up to 1000 users.
+pub fn Client.bulk_add_invite_target_users(c: Client, code: str, users: Vec<discord.UserId>)
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Post, "/invites/${encoded(code)}/target-users/bulk-add"),
+        json: "{\"user_ids\":${std.json.encode(users)}}", repeats: .Some(true))?
+}
+
+/// Up to 1000 users.
+pub fn Client.bulk_remove_invite_target_users(c: Client, code: str, users: Vec<discord.UserId>)
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Post, "/invites/${encoded(code)}/target-users/bulk-delete"),
+        json: "{\"user_ids\":${std.json.encode(users)}}", repeats: .Some(true))?
+}
+
+/// Replaces the invite's target users with a single-column CSV of user IDs.
+/// Check [[Client.get_invite_target_job]] for progress.
+pub fn Client.set_invite_target_users(c: Client, code: str, csv: discord.File) needs { Io } fails { discord.Error } {
+    let r = route_of(.Put, "/invites/${encoded(code)}/target-users")
+    tell(c, r, files: [csv.clone()], file_field: "target_users_file", repeats: .Some(false))?
+}
+
+/// How far Discord is with the users from [[Client.set_invite_target_users]].
+pub fn Client.get_invite_target_job(c: Client, code: str) -> discord.InviteTargetJob
+    needs { Io } fails { discord.Error } {
+    fetch(c, "/invites/${encoded(code)}/target-users/job-status")?
+}

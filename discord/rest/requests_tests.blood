@@ -1,0 +1,36 @@
+/// The generated requests, against the fake.
+namespace discord.rest_tests
+
+test "other generated requests" {
+    provide { Simulated, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let api = discord.rest.FakeApi.new()
+        defer api.close()
+        let client = api.client()?
+        defer client.close()
+        let guild = discord.GuildId.new(1)
+        api.reply("GET /guilds/1/new-member-welcome", .Status { status: 204, json: "" })
+        assert client.get_server_guide(guild)? is .None
+        api.reply(
+            "GET /guilds/1/new-member-welcome",
+            .Json(r#"{"guild_id":"1","enabled":true,"welcome_message":null,"new_member_actions":[],"resource_channels":[]}"#),
+        )
+        assert client.get_server_guide(guild)? is .Some(guide) && guide.enabled
+        api.reply(
+            "GET /guilds/1/scheduled-events/5/users/counts",
+            .Json(r#"{"guild_scheduled_event_count":3,"guild_scheduled_event_exception_counts":{"9":2}}"#),
+        )
+        let asked = discord.rest.ScheduledEventUserCountsQuery { guild_scheduled_event_exception_ids: [
+            discord.Snowflake.new(9), discord.Snowflake.new(10),
+        ] }
+        assert client.get_scheduled_event_user_counts(
+            guild, discord.ScheduledEventId.new(5), asked,
+        )?.guild_scheduled_event_count == 3
+        client.execute_slack_webhook(discord.WebhookId.new(8), discord.Token.new("tok"), r#"{"text":"hi"}"#)?
+        api.reply("POST /applications/2/attachment", .Json(r#"{"attachment":{"id":"6"}}"#))
+        assert client.upload_application_attachment(
+            discord.ApplicationId.new(2), discord.File.new("a.png", [1u8]),
+        )?.attachment.id.get() == 6
+        assert called(api) == "GET /guilds/1/new-member-welcome\nGET /guilds/1/new-member-welcome\nGET /guilds/1/scheduled-events/5/users/counts?guild_scheduled_event_exception_ids=9,10\nPOST /webhooks/8/tok/slack\nPOST /applications/2/attachment"
+        assert api.sent()[4].files == ["a.png"]
+    }
+}

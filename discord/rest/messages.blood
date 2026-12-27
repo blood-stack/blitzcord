@@ -1,0 +1,199 @@
+/// Messages, reactions, pins and polls.
+namespace discord.rest
+
+/// Sends a message: text, an `Embed` or `MessageOptions`.
+///
+/// It carries a random number by which Discord recognizes a repeated request, so a message isn't
+/// posted twice even if the connection breaks and the client tries again.
+pub fn Client.create_message<M: discord.IntoMessage>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: M,
+) -> discord.Message needs { Io } fails { discord.Error } {
+    let m = with_mentions(c, discord.IntoMessage.into_message(message))
+    if discord.internal.is_ephemeral(m) { fail .Invalid("only an answer to a command, click or form can be `ephemeral`") }
+    change(c, route_of(.Post, "/channels/$channel/messages"),
+        json: m.to_body("${discord.internal.random_u64()}"), files: m.files.clone(), repeats: .Some(true))?
+}
+
+/// Changes one of the bot's messages. Descriptions of added files are left out.
+pub fn Client.edit_message<M: discord.IntoEdit>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    edit: M,
+) -> discord.Message needs { Io } fails { discord.Error } {
+    let m = edit_with_mentions(c, discord.IntoEdit.into_edit(edit))
+    let r = route_of(.Patch, "/channels/$channel/messages/$message")
+    // Adding a file twice would show it twice.
+    read(r, client_send(c, r, json: m.to_body(), files: m.files.clone(), repeats: .Some(m.files.is_empty()))?)?
+}
+
+/// Deletes a message.
+pub fn Client.delete_message(c: Client, channel: discord.ChannelId, message: discord.MessageId, reason: str = "")
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/channels/$channel/messages/$message"), reason: reason.clone())?
+}
+
+/// Deletes 2 to 100 messages at once. None may be older than two weeks.
+pub fn Client.bulk_delete_messages(
+    c: Client,
+    channel: discord.ChannelId,
+    messages: Vec<discord.MessageId>,
+    reason: str = "",
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Post, "/channels/$channel/messages/bulk-delete"),
+        json: "{\"messages\":${std.json.encode(messages)}}", reason: reason.clone(), repeats: .Some(true))?
+}
+
+/// The message.
+pub fn Client.get_message(c: Client, channel: discord.ChannelId, message: discord.MessageId) -> discord.Message
+    needs { Io } fails { discord.Error } {
+    fetch(c, "/channels/$channel/messages/$message")?
+}
+
+/// Which messages [[Client.get_messages]] returns.
+@derive(Copy)
+pub struct MessageQuery {
+    /// 1 to 100.
+    pub limit: u64 = 50,
+    /// Set at most one of these three.
+    pub before: Option<discord.MessageId> = .None,
+    pub after: Option<discord.MessageId> = .None,
+    pub around: Option<discord.MessageId> = .None,
+}
+
+/// A channel's messages, newest first.
+pub fn Client.get_messages(
+    c: Client,
+    channel: discord.ChannelId,
+    query: MessageQuery = MessageQuery {},
+) -> Vec<discord.Message> needs { Io } fails { discord.Error } {
+    let path = "/channels/$channel/messages?limit=${query.limit}"
+    if query.before is .Some(id) { path.push("&before=$id") }
+    if query.after is .Some(id) { path.push("&after=$id") }
+    if query.around is .Some(id) { path.push("&around=$id") }
+    fetch(c, path)?
+}
+
+/// Publishes a message of an announcement channel to all channels that follow it.
+pub fn Client.crosspost_message(c: Client, channel: discord.ChannelId, message: discord.MessageId) -> discord.Message
+    needs { Io } fails { discord.Error } {
+    change(c, route_of(.Post, "/channels/$channel/messages/$message/crosspost"))?
+}
+
+priv fn reaction_path<E: discord.IntoEmoji>(channel: discord.ChannelId, message: discord.MessageId, emoji: E) -> str {
+    let path = "/channels/$channel/messages/$message/reactions/"
+    std.url.encode_component(mut path, discord.IntoEmoji.into_emoji(emoji).reaction_key())
+    path
+}
+
+/// Reacts to a message as the bot. An emoji is a character such as `"👍"`, or a `discord.Emoji`.
+pub fn Client.create_reaction<E: discord.IntoEmoji>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    emoji: E,
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Put, "${reaction_path(channel, message, emoji)}/@me"))?
+}
+
+/// Takes back the bot's reaction.
+pub fn Client.delete_own_reaction<E: discord.IntoEmoji>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    emoji: E,
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "${reaction_path(channel, message, emoji)}/@me"))?
+}
+
+/// Removes someone else's reaction.
+pub fn Client.delete_user_reaction<E: discord.IntoEmoji>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    emoji: E,
+    user: discord.UserId,
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "${reaction_path(channel, message, emoji)}/$user"))?
+}
+
+/// Removes all reactions of a message.
+pub fn Client.delete_all_reactions(c: Client, channel: discord.ChannelId, message: discord.MessageId)
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/channels/$channel/messages/$message/reactions"))?
+}
+
+/// Removes everyone's reactions with one emoji.
+pub fn Client.delete_emoji_reactions<E: discord.IntoEmoji>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    emoji: E,
+) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, reaction_path(channel, message, emoji)))?
+}
+
+/// Who [[Client.get_reactions]] returns.
+@derive(Copy, Eq, Show)
+pub struct ReactionQuery {
+    /// Asks for super reactions.
+    pub burst: bool = false,
+    /// 1 to 100.
+    pub limit: u64 = 25,
+    /// Only users after this one.
+    pub after: Option<discord.UserId> = .None,
+}
+
+/// Who reacted with an emoji, in the order of their ids. For the next ones pass the last user as `after`.
+pub fn Client.get_reactions<E: discord.IntoEmoji>(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    emoji: E,
+    query: ReactionQuery = ReactionQuery {},
+) -> Vec<discord.User> needs { Io } fails { discord.Error } {
+    let path = "${reaction_path(channel, message, emoji)}?limit=${query.limit}"
+    if query.after is .Some(id) { path.push("&after=$id") }
+    if query.burst { path.push("&type=1") }
+    fetch(c, path)?
+}
+
+/// Up to 50 pinned messages, latest first. For the next ones pass the last `pinned_at` as `before`.
+pub fn Client.get_pins(c: Client, channel: discord.ChannelId, page: TimePage = TimePage {}) -> discord.Pins
+    needs { Io } fails { discord.Error } {
+    fetch(c, time_page("/channels/$channel/messages/pins", page))?
+}
+
+/// Pins a message.
+pub fn Client.pin_message(c: Client, channel: discord.ChannelId, message: discord.MessageId, reason: str = "")
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Put, "/channels/$channel/messages/pins/$message"), reason: reason.clone())?
+}
+
+/// Unpins a message.
+pub fn Client.unpin_message(c: Client, channel: discord.ChannelId, message: discord.MessageId, reason: str = "")
+    needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/channels/$channel/messages/pins/$message"), reason: reason.clone())?
+}
+
+@derive(std.Json)
+priv struct WireVoters { users: Vec<discord.User> = [] }
+
+/// Who voted for an answer of a poll, up to 100. For the next ones pass the last user as `after`.
+pub fn Client.get_poll_voters(
+    c: Client,
+    channel: discord.ChannelId,
+    message: discord.MessageId,
+    answer: u64,
+    page: UserPage = UserPage {},
+) -> Vec<discord.User> needs { Io } fails { discord.Error } {
+    fetch<WireVoters>(c, user_page("/channels/$channel/polls/$message/answers/$answer", page, 25))?.users
+}
+
+/// Ends one of the bot's polls now.
+pub fn Client.end_poll(c: Client, channel: discord.ChannelId, message: discord.MessageId) -> discord.Message
+    needs { Io } fails { discord.Error } {
+    change(c, route_of(.Post, "/channels/$channel/polls/$message/expire"), repeats: .Some(true))?
+}

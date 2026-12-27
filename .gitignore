@@ -1,0 +1,9 @@
+# Secrets and state
+/config.json
+/.config.*
+/reminders.json
+
+# Build output
+/.blood/
+/build/
+*.log

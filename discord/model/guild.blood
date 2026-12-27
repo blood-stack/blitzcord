@@ -1,0 +1,176 @@
+/// Servers, which Discord's API calls guilds, and what they contain.
+namespace discord
+
+/// The `@everyone` role, which has the same id as its server.
+pub fn GuildId.everyone(guild: GuildId) -> RoleId { RoleId.new(guild.get()) }
+
+/// What a role belongs to.
+@derive(Copy, Eq, Show)
+pub struct RoleTags {
+    pub bot_id: Option<UserId> = .None,
+    pub integration_id: Option<IntegrationId> = .None,
+    /// True for the role of those who boost the server.
+    pub premium_subscriber: bool = false,
+    pub subscription_listing_id: Option<SkuId> = .None,
+    pub available_for_purchase: bool = false,
+    /// True for a linked role.
+    pub guild_connections: bool = false,
+}
+
+/// Discord writes `null` for true here, and leaves out what is false.
+@derive(std.Json)
+priv struct WireRoleTags {
+    @std.Json(omit_empty)
+    bot_id: Option<UserId> = .None,
+    @std.Json(omit_empty)
+    integration_id: Option<IntegrationId> = .None,
+    @std.Json(raw: true, omit_empty)
+    premium_subscriber: str = "",
+    @std.Json(omit_empty)
+    subscription_listing_id: Option<SkuId> = .None,
+    @std.Json(raw: true, omit_empty)
+    available_for_purchase: str = "",
+    @std.Json(raw: true, omit_empty)
+    guild_connections: str = "",
+}
+
+priv fn wire_tags(t: RoleTags) -> WireRoleTags {
+    WireRoleTags {
+        bot_id: t.bot_id, integration_id: t.integration_id, subscription_listing_id: t.subscription_listing_id,
+        premium_subscriber: if t.premium_subscriber { "null" } else { "" },
+        available_for_purchase: if t.available_for_purchase { "null" } else { "" },
+        guild_connections: if t.guild_connections { "null" } else { "" },
+    }
+}
+
+priv fn role_tags(w: WireRoleTags) -> RoleTags {
+    RoleTags {
+        bot_id: w.bot_id, integration_id: w.integration_id, subscription_listing_id: w.subscription_listing_id,
+        premium_subscriber: !w.premium_subscriber.is_empty(),
+        available_for_purchase: !w.available_for_purchase.is_empty(),
+        guild_connections: !w.guild_connections.is_empty(),
+    }
+}
+
+impl std.Json for RoleTags {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { wire_tags(x).to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        role_tags(std.Json.from_json_at(bytes, mut at, depth)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { RoleTags {} }
+}
+
+/// Text that pings the role.
+pub fn Role.mention(r: Role) -> str { role_mention(r.id) }
+
+/// The address of the role's icon, if it has one.
+pub fn Role.icon_url(r: Role) -> Option<str> { picture("role-icons/${r.id}", r.icon) }
+
+/// An emoji: a character such as `"👍"`, or an [[Emoji]].
+pub trait IntoEmoji { fn into_emoji(x: Self) -> Emoji; }
+
+impl IntoEmoji for str { fn into_emoji(x: Self) -> Emoji { Emoji.unicode(x) } }
+impl IntoEmoji for Emoji { fn into_emoji(x: Self) -> Emoji { x.clone() } }
+
+/// A Unicode emoji, such as `Emoji.unicode("👍")`.
+pub fn Emoji.unicode(character: str) -> Emoji { Emoji { name: .Some(character.clone()) } }
+
+/// A server's own emoji.
+pub fn Emoji.custom(name: str, id: EmojiId) -> Emoji { Emoji { id: .Some(id), name: .Some(name.clone()) } }
+
+/// How the emoji is written in a message.
+pub fn Emoji.mention(e: Emoji) -> str {
+    let name = e.name.clone() ?? "_"
+    match e.id {
+        .Some(id) => "<${if e.animated ?? false { "a" } else { "" }}:$name:$id>",
+        .None => name,
+    }
+}
+
+/// How the emoji is written in a URL, before encoding.
+pub fn Emoji.reaction_key(e: Emoji) -> str {
+    let name = e.name.clone() ?? "_"
+    match e.id {
+        .Some(id) => "$name:$id",
+        .None => name,
+    }
+}
+
+/// Where the emoji's image is. `.None` for Unicode emojis.
+pub fn Emoji.url(e: Emoji) -> Option<str> {
+    let id = e.id ?? return .None
+    .Some("https://cdn.discordapp.com/emojis/$id.${if e.animated ?? false { "gif" } else { "png" }}")
+}
+
+/// Where the image of the server's icon is.
+pub fn Guild.icon_url(g: Guild) -> Option<str> { picture("icons/${g.id}", g.icon) }
+
+/// The address of the server's banner, if it has one.
+pub fn Guild.banner_url(g: Guild) -> Option<str> { picture("banners/${g.id}", g.banner) }
+
+/// The address of the picture behind an invite.
+pub fn Guild.splash_url(g: Guild) -> Option<str> { picture("splashes/${g.id}", g.splash) }
+
+@derive(std.Json)
+priv struct WireOnboarding { prompts: Vec<WirePrompt>, default_channel_ids: Vec<ChannelId>, enabled: bool, mode: u64 }
+
+@derive(std.Json)
+priv struct WirePrompt {
+    id: Snowflake,
+    @std.Json(rename: "type")
+    kind: u64,
+    title: str,
+    options: Vec<WirePromptOption>,
+    single_select: bool,
+    required: bool,
+    in_onboarding: bool,
+}
+
+@derive(std.Json)
+priv struct WirePromptOption {
+    id: Snowflake,
+    title: str,
+    description: Option<str>,
+    channel_ids: Vec<ChannelId>,
+    role_ids: Vec<RoleId>,
+    @std.Json(omit_empty)
+    emoji_id: Option<EmojiId> = .None,
+    @std.Json(omit_empty)
+    emoji_name: Option<str> = .None,
+    @std.Json(omit_empty)
+    emoji_animated: Option<bool> = .None,
+}
+
+priv fn wire_option(o: OnboardingOption) -> WirePromptOption {
+    let w = WirePromptOption {
+        id: o.id, title: o.title.clone(), description: o.description.clone(), channel_ids: o.channel_ids.clone(),
+        role_ids: o.role_ids.clone(),
+    }
+    if o.emoji is .Some(e) {
+        w.emoji_id = e.id
+        w.emoji_name = e.name.clone()
+        w.emoji_animated = e.animated
+    }
+    w
+}
+
+/// The address of the picture that shows a server's widget. `style` is `shield`, or `banner1` to
+/// `banner4`.
+pub fn widget_image_url(guild: GuildId, style: str = "shield") -> str {
+    "https://discord.com/api/guilds/$guild/widget.png?style=$style"
+}
+
+/// The settings as Discord takes them. It sends emojis as objects, but wants them in three fields.
+pub fn Onboarding.to_body(o: Onboarding) -> str {
+    let prompts: Vec<WirePrompt> = []
+    for p in o.prompts {
+        prompts.push(WirePrompt {
+            id: p.id, kind: p.kind.code(), title: p.title.clone(), options: [wire_option(x) for x in p.options],
+            single_select: p.single_select, required: p.required, in_onboarding: p.in_onboarding,
+        })
+    }
+    std.json.encode(WireOnboarding {
+        prompts, default_channel_ids: o.default_channel_ids.clone(), enabled: o.enabled, mode: o.mode.code(),
+    })
+}

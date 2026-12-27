@@ -1,0 +1,5 @@
+/// Invites.
+namespace discord
+
+/// Opens the invite.
+pub fn Invite.url(i: Invite) -> str { "https://discord.gg/${i.code}" }

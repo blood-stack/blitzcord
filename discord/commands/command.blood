@@ -1,0 +1,507 @@
+/// Slash commands, described by structs.
+namespace discord
+
+/// What `@discord.SlashCommand(..)` can say about a command, over its struct or enum, or about an option, over its
+/// field.
+///
+/// Everything is optional. The compiler refuses what Discord would refuse, and what makes no sense
+/// for the type of the option.
+pub struct SlashCommandAttrs {
+    /// What people type, if it isn't the name of the struct or field in lower case.
+    pub name: str = "",
+
+    /// Who can use the command at first. Discord hides it from the others, and a server's admins can change
+    /// that for a role, a person or a channel. Discord knows no such rule for a subcommand, so over the struct
+    /// of one it is the bot that checks. Implies `guild_only`.
+    pub permission: Permission = .Administrator,
+    /// Like `permission`, for several: `"BanMembers | KickMembers"`.
+    pub permissions: str = "",
+    /// Only in servers.
+    pub guild_only: bool = false,
+    /// Only in direct messages with the bot.
+    pub dm_only: bool = false,
+    /// Only for adults, in channels marked as such.
+    pub nsfw: bool = false,
+    /// People can also install the app for themselves, and use the command anywhere.
+    pub user_install: bool = false,
+    /// Puts the command in the menu of users or messages. The struct has one field for what it was
+    /// used on: a [[User]], [[Member]] or [[Message]].
+    pub menu: Menu = .User,
+
+    /// The least and the greatest number. The default of the option has to fit, too.
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    /// How long a text may be, and the default of the option.
+    pub min_length: i64 = 0,
+    pub max_length: i64 = 0,
+    /// Asks the bot for suggestions while people type: see `discord.Autocomplete`.
+    pub autocomplete: bool = false,
+    /// Which kinds of channel to offer, such as `"GuildText | GuildVoice"`.
+    pub channels: str = "",
+    /// Which files to offer: `image`, `video`, `audio` or endings, as in `"image .pdf"`. Discord only
+    /// looks at the name, so check what is in the file.
+    pub file_types: str = "",
+}
+
+/// Where a command shows up, if it isn't a slash command.
+@derive(Copy, Eq, Show)
+pub enum Menu { User, Message }
+
+/// Makes a struct a slash command. Its fields are the options, and the comments are what people read:
+///
+/// ```blood
+/// /// Bans someone
+/// @derive(discord.SlashCommand)
+/// @discord.SlashCommand(permission: .BanMembers)
+/// struct Ban {
+///     /// Who to ban
+///     who: discord.User,
+///     /// How many days of messages to delete
+///     @discord.SlashCommand(max: 7)
+///     days: u64 = 0,
+///     /// Shown in the audit log
+///     reason: Option<str>,
+/// }
+/// ```
+///
+/// An option is a `str`, `i64`, `u64`, `f64`, `bool`, [[User]], [[Member]], [[Role]], [[Channel]],
+/// [[Attachment]], [[Mentionable]], an id such as [[UserId]], or an enum with [[Choices]]. People can leave out
+/// those with a default or with `Option<..>`.
+///
+/// An enum that holds such structs is a command with subcommands, which are called like its variants:
+///
+/// ```blood
+/// /// Notes of this server
+/// @derive(discord.SlashCommand)
+/// enum Note { Show(ShowNote), Write(WriteNote) }
+/// ```
+///
+/// A variant can hold another such enum, for a group. [[SlashCommandAttrs]] lists what else can be said.
+@deriver(
+    discord.internal.derive_command,
+    attrs: SlashCommandAttrs,
+    outputs: ["default", "impl discord.Events for {T}"],
+    uses: [
+        Command, CommandData, Rules, Events, ChannelType, std.Vec, std.Option, discord.internal.Limits,
+        discord.internal.new_command, discord.internal.add_option, discord.internal.add_subcommand,
+        discord.internal.command_key, discord.internal.is_given, discord.internal.read_option,
+        discord.internal.read_optional, discord.internal.read_target,
+        discord.internal.command_rules, discord.internal.rules, discord.internal.rules_within,
+        discord.internal.read_command, discord.internal.typing_rules, discord.internal.no_ids,
+    ],
+)
+pub trait SlashCommand {
+    /// What to register with Discord.
+    fn command() -> Command;
+    /// The options that someone has filled in, or `.None` if they used a subcommand that isn't in the enum.
+    /// `level` is 0 for a command, and 1 or 2 for what is inside one.
+    fn read(data: CommandData, level: u64) -> Option<Self> fails { Invalid };
+    /// What the bot checks, which leaves out the permissions of a whole command: see [[SlashCommandAttrs.permission]].
+    fn rules(x: Self, level: u64) -> Rules;
+    /// The rules while someone is typing, when not all options are there yet.
+    fn typing(data: CommandData, level: u64) -> Rules;
+}
+
+/// What a bot handles: an enum that lists its commands, which are types with [[SlashCommand]], its
+/// [[Components]] and [[Modals]], and the events it wants.
+///
+/// ```blood
+/// @derive(discord.Events)
+/// enum Bot {
+///     Ban(Ban),
+///     Note(Note),
+///     Click(Click),
+///     Form(Form),
+///     Autocomplete(discord.Autocomplete),
+///     MessageCreate(discord.Message),
+///     GuildMemberAdd(discord.Member),
+/// }
+/// ```
+///
+/// A variant with the name of an [[Event]] takes that event. The client asks Discord for what they need:
+/// see [[Intents]]. `Event(discord.Event)` at the end takes everything else.
+///
+/// [[cli.run]] reads each event as this type and hands it to your function. The variants are tried from the
+/// top, and what fits none of them is left out.
+@deriver(
+    discord.internal.derive_events,
+    outputs: ["default", "const EACH_COMMAND_OF_{T}_HAS_ITS_OWN_NAME"],
+    uses: [
+        Rules, std.Option, discord.internal.rules, discord.internal.rules_within, discord.internal.all_commands,
+        discord.internal.all_ids, discord.internal.first_rules, discord.internal.Payload,
+        discord.internal.own_names, discord.internal.no_clash,
+    ],
+)
+pub trait Events {
+    /// What to register with Discord.
+    fn commands() -> Vec<Command>;
+    /// What the ids of its buttons, menus and forms start with, to find two that are the same.
+    fn ids() -> Vec<str>;
+    /// Whether it takes [[Autocomplete]].
+    fn completes() -> bool;
+    /// Discord's names for the events it takes, besides interactions, or `*` for all of them.
+    fn wants() -> Vec<str> { [] }
+    /// Access checks while typing, before all required options are present.
+    fn autocomplete_rules(data: CommandData, level: u64) -> Option<Rules>;
+    /// The event as this type, or `.None` if it is something else.
+    fn read(event: Event) -> Option<Self> fails { Invalid };
+    fn rules(x: Self) -> Rules;
+    /// The variant that holds a [[Blocked]], if there is one.
+    fn blocked(_why: Blocked) -> Option<Self> { .None }
+    /// The variant that holds an [[Invalid]], if there is one.
+    fn invalid(_why: Invalid) -> Option<Self> { .None }
+}
+
+/// A command that no variant before it has taken, such as one that somebody made while the bot was running.
+/// Put it after your own commands.
+impl Events for CommandData {
+    fn commands() -> Vec<Command> { [] }
+    fn ids() -> Vec<str> { [] }
+    fn completes() -> bool { false }
+    fn read(event: Event) -> Option<Self> fails { Invalid } {
+        if event is .InteractionCreate(i) && i.data is .Command(data) { .Some(data.clone()) } else { .None }
+    }
+    fn autocomplete_rules(_data: CommandData, _level: u64) -> Option<Rules> { .None }
+    fn rules(_x: Self) -> Rules { Rules {} }
+}
+
+/// Every event that no variant before it has taken.
+impl Events for Event {
+    fn commands() -> Vec<Command> { [] }
+    fn ids() -> Vec<str> { [] }
+    fn completes() -> bool { false }
+    fn wants() -> Vec<str> { ["*"] }
+    fn read(event: Event) -> Option<Self> fails { Invalid } { .Some(event.clone()) }
+    fn autocomplete_rules(_data: CommandData, _level: u64) -> Option<Rules> { .None }
+    fn rules(_x: Self) -> Rules { Rules {} }
+}
+
+/// The commands that an enum describes, to register them or to list them in a `/help`.
+pub fn commands<A: Events>() -> Vec<Command> { A.commands() }
+
+/// What must hold before an interaction is handled. It comes from the attributes, and has only what the bot
+/// checks: see [[Blocked]].
+@derive(Copy, Eq, Show)
+pub struct Rules {
+    pub guild_only: bool = false,
+    pub dm_only: bool = false,
+    /// What the person needs.
+    pub permissions: Permissions = Permissions {},
+}
+
+/// A user or a role, for an option that takes either.
+@derive(Eq, Show)
+pub enum Mentionable { User(User), Role(Role) }
+
+/// A type that an option can have. Implement it to read your own, such as a duration from a text, and fail
+/// with [[Invalid.Refused]] for a value that won't do.
+pub trait FromOption {
+    fn option_type() -> OptionType;
+    /// The only values to pick from, or none if any will do.
+    fn choices() -> Vec<Choice>;
+    /// The value of option `name`, which was given.
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid };
+}
+
+priv fn outdated(name: str) -> Invalid { .Outdated(name.clone()) }
+
+impl FromOption for str {
+    fn option_type() -> OptionType { .String }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_string(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for i64 {
+    fn option_type() -> OptionType { .Integer }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_integer(name) ?? fail outdated(name)
+    }
+}
+
+/// An integer from 0.
+impl FromOption for u64 {
+    fn option_type() -> OptionType { .Integer }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        let n = data.get_integer(name) ?? fail outdated(name)
+        if n < 0 { fail outdated(name) }
+        n.to_u64()
+    }
+}
+
+impl FromOption for f64 {
+    fn option_type() -> OptionType { .Number }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_number(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for bool {
+    fn option_type() -> OptionType { .Boolean }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_boolean(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for User {
+    fn option_type() -> OptionType { .User }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_user(name) ?? fail outdated(name)
+    }
+}
+
+/// Fails if the user isn't in the server. Take a [[User]] to allow everyone.
+impl FromOption for Member {
+    fn option_type() -> OptionType { .User }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        let user = data.get_user(name) ?? fail outdated(name)
+        data.get_member(name) ?? fail .NotAMember(user.id)
+    }
+}
+
+impl FromOption for Role {
+    fn option_type() -> OptionType { .Role }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_role(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for Channel {
+    fn option_type() -> OptionType { .Channel }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_channel(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for Attachment {
+    fn option_type() -> OptionType { .Attachment }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        data.get_attachment(name) ?? fail outdated(name)
+    }
+}
+
+impl FromOption for Mentionable {
+    fn option_type() -> OptionType { .Mentionable }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        if data.get_user(name) is .Some(user) { return .User(user) }
+        .Role(data.get_role(name) ?? fail outdated(name))
+    }
+}
+
+impl FromOption for UserId {
+    fn option_type() -> OptionType { .User }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        if data.get(name) is .Some(.User(id)) { id } else { fail outdated(name) }
+    }
+}
+
+impl FromOption for RoleId {
+    fn option_type() -> OptionType { .Role }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        if data.get(name) is .Some(.Role(id)) { id } else { fail outdated(name) }
+    }
+}
+
+impl FromOption for ChannelId {
+    fn option_type() -> OptionType { .Channel }
+    fn choices() -> Vec<Choice> { [] }
+    fn from_option(data: CommandData, name: str) -> Self fails { Invalid } {
+        if data.get(name) is .Some(.Channel(id)) { id } else { fail outdated(name) }
+    }
+}
+
+/// What a menu command can be used on: a [[User]], [[Member]] or [[Message]].
+pub trait FromTarget { fn from_target(data: CommandData) -> Self fails { Invalid }; }
+
+impl FromTarget for User {
+    fn from_target(data: CommandData) -> Self fails { Invalid } { data.target_user() ?? fail outdated(data.name) }
+}
+impl FromTarget for Message {
+    fn from_target(data: CommandData) -> Self fails { Invalid } { data.target_message() ?? fail outdated(data.name) }
+}
+
+/// Fails if the user isn't in the server.
+impl FromTarget for Member {
+    fn from_target(data: CommandData) -> Self fails { Invalid } {
+        let user = data.target_user() ?? fail outdated(data.name)
+        let member = data.resolved.members.lookup("${user.id}") ?? fail .NotAMember(user.id)
+        Member { user: .Some(user), ..member }
+    }
+}
+
+// What the code written by `@derive(discord.SlashCommand)` calls.
+
+pub fn discord.internal.first_rules(list: Vec<Option<Rules>>) -> Option<Rules> {
+    for r in list { if r.is_some() { return r } }
+    .None
+}
+
+/// The rules of the command that someone is typing, if it is `T`.
+pub fn discord.internal.typing_rules<T: SlashCommand>(data: CommandData, key: str) -> Option<Rules> {
+    if discord.internal.command_key(data, 0) == key { .Some(T.typing(data, 0)) } else { .None }
+}
+
+pub fn discord.internal.no_ids() -> Vec<str> { [] }
+
+pub fn discord.internal.all_ids(lists: Vec<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in lists { out.append_cloned(list) }
+    out
+}
+
+pub fn discord.internal.all_commands(lists: Vec<Vec<Command>>) -> Vec<Command> {
+    let out: Vec<Command> = []
+    for list in lists { out.append_cloned(list) }
+    out
+}
+
+/// False if two commands have one name. A slash command can share its name with one in a menu.
+pub fn discord.internal.own_names(list: Vec<Command>) -> bool {
+    let seen: Set<str> = Set.new()
+    for c in list { if !seen.insert("${c.kind}/${c.name}") { return false } }
+    true
+}
+
+/// For a constant that the derive of [[Events]] writes, which the compiler refuses if this is false.
+pub fn discord.internal.no_clash(ok: bool) -> bool requires ok { ok }
+
+/// Bits of `flags` below.
+priv const GUILD_ONLY: u64 = 1
+priv const DM_ONLY: u64 = 2
+priv const NSFW: u64 = 4
+priv const USER_INSTALL: u64 = 8
+
+/// `menu` is 0 for a slash command, 1 for users and 2 for messages.
+pub fn discord.internal.new_command(name: str, description: str, menu: u64, flags: u64, permissions: u64) -> Command {
+    let user_install = flags & USER_INSTALL != 0
+    Command {
+        name: name.clone(), description: description.clone(),
+        kind: match menu { 1 => .User, 2 => .Message, _ => .ChatInput },
+        default_member_permissions: if permissions == 0 { .None } else { .Some(Permissions { bits: permissions }) },
+        // Said in full, so that the commands can be compared with those Discord has.
+        contexts: .Some(if flags & GUILD_ONLY != 0 { [.Guild] } else if flags & DM_ONLY != 0 { [.BotDm] } else if user_install { [.Guild, .BotDm, .PrivateChannel] } else { [.Guild, .BotDm] }),
+        integration_types: .Some(if user_install { [.GuildInstall, .UserInstall] } else { [.GuildInstall] }),
+        nsfw: flags & NSFW != 0,
+    }
+}
+
+/// What the attributes of an option, or of an input in a form, say besides its name. The derives write it.
+pub struct discord.internal.Limits {
+    /// Whether it must be filled in.
+    pub required: bool = false,
+    /// Whether the bot suggests what to type.
+    pub autocomplete: bool = false,
+    /// Whether a text input has more than one line.
+    pub paragraph: bool = false,
+    /// The smallest number, or in a form the fewest picks.
+    pub min: Option<i64> = .None,
+    /// The largest number, or in a form the most picks.
+    pub max: Option<i64> = .None,
+    /// The shortest text.
+    pub min_length: Option<u64> = .None,
+    /// The longest text.
+    pub max_length: Option<u64> = .None,
+    /// The kinds of channel that may be picked, or all of them.
+    pub channels: Vec<ChannelType> = [],
+    /// The kinds of file that may be sent, or all of them.
+    pub file_types: Vec<str> = [],
+}
+
+/// Adds an option to a command.
+pub fn discord.internal.add_option<T: FromOption>(
+    mut c: Command,
+    name: str,
+    description: str,
+    limits: discord.internal.Limits,
+) {
+    let o = CommandOption {
+        kind: T.option_type(), name: name.clone(), description: description.clone(), choices: T.choices(),
+        required: limits.required, autocomplete: limits.autocomplete, min_length: limits.min_length,
+        max_length: limits.max_length, channel_types: limits.channels.clone(), file_types: limits.file_types.clone(),
+    }
+    if limits.min is .Some(n) { o.min_value = .Some(.Integer(n)) }
+    if limits.max is .Some(n) { o.max_value = .Some(.Integer(n)) }
+    c.options.push(o)
+}
+
+/// Adds `T` as a subcommand, or as a group if it has subcommands of its own.
+pub fn discord.internal.add_subcommand<T: SlashCommand>(mut c: Command, name: str) {
+    let inner = T.command()
+    let is_group = !inner.options.is_empty() && inner.options[0].kind is .SubCommand
+    c.options.push(CommandOption {
+        kind: if is_group { .SubCommandGroup } else { .SubCommand }, name: name.clone(), description: inner.description,
+        options: inner.options,
+    })
+}
+
+/// The name at `level`: of the command, of the group or subcommand, and of the subcommand in a group.
+/// Menu commands have a prefix, because they can share a name with a slash command.
+pub fn discord.internal.command_key(data: CommandData, level: u64) -> str {
+    match level {
+        0 => match data.kind {
+            .ChatInput => data.name.clone(),
+            .User => "user/${data.name}",
+            .Message => "message/${data.name}",
+            _ => "",
+        },
+        1 => data.subcommand_group.clone() ?? data.subcommand.clone() ?? "",
+        _ => if data.subcommand_group.is_some() { data.subcommand.clone() ?? "" } else { "" },
+    }
+}
+
+pub fn discord.internal.read_option<T: FromOption>(data: CommandData, name: str) -> T fails { Invalid } {
+    T.from_option(data, name)?
+}
+
+pub fn discord.internal.read_optional<T: FromOption>(data: CommandData, name: str) -> Option<T> fails { Invalid } {
+    if data.get(name) is .None { return .None }
+    .Some(T.from_option(data, name)?)
+}
+
+/// True if the person has filled in the option.
+pub fn discord.internal.is_given(data: CommandData, name: str) -> bool { data.get(name).is_some() }
+
+pub fn discord.internal.read_target<T: FromTarget>(data: CommandData) -> T fails { Invalid } { T.from_target(data)? }
+
+/// The command, if someone used `T`. `key` is what [[discord.internal.command_key]] has for it.
+pub fn discord.internal.read_command<T: SlashCommand>(event: Event, key: str) -> Option<T> fails { Invalid } {
+    if event is .InteractionCreate(i) && i.data is .Command(data) && discord.internal.command_key(data, 0) == key {
+        T.read(data, 0)?
+    } else {
+        .None
+    }
+}
+
+pub fn discord.internal.rules(flags: u64, permissions: u64) -> Rules {
+    Rules {
+        guild_only: flags & GUILD_ONLY != 0, dm_only: flags & DM_ONLY != 0,
+        permissions: Permissions { bits: permissions },
+    }
+}
+
+/// What the bot checks of a command at `level`. At 0, Discord has checked the permissions itself, and an admin
+/// of the server may have changed them.
+pub fn discord.internal.command_rules(flags: u64, permissions: u64, level: u64) -> Rules {
+    discord.internal.rules(flags, if level == 0 { 0 } else { permissions })
+}
+
+/// The rules of a command together with those of what was used inside it.
+pub fn discord.internal.rules_within(inner: Rules, outer: Rules) -> Rules {
+    Rules {
+        guild_only: outer.guild_only || inner.guild_only, dm_only: outer.dm_only || inner.dm_only,
+        permissions: Permissions { bits: outer.permissions.bits | inner.permissions.bits },
+    }
+}

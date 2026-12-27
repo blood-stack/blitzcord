@@ -1,0 +1,64 @@
+/// Embeds: the framed blocks under a message.
+namespace discord
+
+/// An empty embed.
+pub fn Embed.new() -> Embed { Embed {} }
+
+/// Sets the title, up to 256 characters.
+pub fn Embed.with_title(move e: Embed, title: str) -> Embed { e.title = .Some(title.clone()); e }
+
+/// Sets the text, up to 4096 characters.
+pub fn Embed.with_description(move e: Embed, text: str) -> Embed { e.description = .Some(text.clone()); e }
+
+/// Links the title.
+pub fn Embed.with_url(move e: Embed, url: str) -> Embed { e.url = .Some(url.clone()); e }
+
+/// Sets the color of the stripe, such as `0x5865F2`.
+pub fn Embed.with_color(move e: Embed, color: u64) -> Embed { e.color = .Some(color); e }
+
+/// Shows a time next to the footer.
+pub fn Embed.with_timestamp(move e: Embed, at: std.time.Timestamp) -> Embed {
+    e.timestamp = .Some(std.time.format_rfc3339(at)); e
+}
+
+/// Sets the small text at the bottom.
+pub fn Embed.with_footer(move e: Embed, text: str) -> Embed { e.footer = .Some(EmbedFooter { text: text.clone() }); e }
+
+/// Sets the line above the title.
+pub fn Embed.with_author(move e: Embed, name: str) -> Embed { e.author = .Some(EmbedAuthor { name: name.clone() }); e }
+
+/// Shows a large picture.
+pub fn Embed.with_image(move e: Embed, url: str) -> Embed { e.image = .Some(EmbedImage { url: url.clone() }); e }
+
+/// A small image in the corner.
+pub fn Embed.with_thumbnail(move e: Embed, url: str) -> Embed {
+    e.thumbnail = .Some(EmbedImage { url: url.clone() }); e
+}
+
+/// Up to three `inline` fields share a row.
+pub fn Embed.with_field(move e: Embed, name: str, value: str, inline: bool = false) -> Embed {
+    e.fields.push(EmbedField { name: name.clone(), value: value.clone(), inline })
+    e
+}
+
+// Keep received previews intact in the cache. Discord only accepts rich content on writes.
+priv fn outgoing_image(image: Option<EmbedImage>) -> Option<EmbedImage> {
+    match image {
+        .Some(i) => .Some(EmbedImage { url: i.url.clone(), description: i.description.clone() }),
+        .None => .None,
+    }
+}
+
+priv fn outgoing_embed(e: Embed) -> Embed {
+    Embed {
+        title: e.title.clone(), description: e.description.clone(), url: e.url.clone(), timestamp: e.timestamp.clone(),
+        color: e.color, fields: e.fields.clone(), image: outgoing_image(e.image),
+        thumbnail: outgoing_image(e.thumbnail),
+        author: match move e.author.clone() { .Some(a) => { a.proxy_icon_url = .None; .Some(a) }, .None => .None },
+        footer: match move e.footer.clone() { .Some(f) => { f.proxy_icon_url = .None; .Some(f) }, .None => .None },
+    }
+}
+
+priv fn outgoing_embeds(embeds: Vec<Embed>) -> Vec<Embed> {
+    [outgoing_embed(e) for e in embeds if e.kind is .None | .Some("rich")]
+}

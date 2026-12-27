@@ -1,0 +1,72 @@
+/// Checks for common mistakes. Discord is the final authority, including for newer component types and
+/// localized fields.
+namespace discord
+
+priv fn characters(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+priv const NAME_RULE: str = "use 1 to 32 lower case letters, digits, `-` and `_`"
+
+/// What Discord allows as the name of a slash command or option: letters and digits of any language, `-` and `_`.
+/// Hindi and Thai also need marks that aren't letters by themselves.
+priv fn is_command_name(name: str) -> bool {
+    if name.is_empty() || characters(name) > 32 || name != std.text.lower(name) { return false }
+    for c in name.chars() {
+        let has_marks = c >= 0x900 && c <= 0x97F || c >= 0xE00 && c <= 0xE7F
+        if !(has_marks || std.text.is_alphanumeric(c) || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+priv fn check_label(name: str, description: str) fails { Error } {
+    if !is_command_name(name) { fail .Config("Discord doesn't allow the name `$name`: $NAME_RULE") }
+    if description.is_empty() || characters(description) > 100 {
+        fail .Config("use a description of 1 to 100 characters")
+    }
+}
+
+/// Checks slash command names, descriptions, option order, nesting and choice counts.
+pub fn Command.validate(command: Command) fails { Error } {
+    if command.kind is .ChatInput {
+        check_label(command.name, command.description)?
+        check_options(command.options, 0)?
+    } else if command.name.is_empty() || characters(command.name) > 32 {
+        fail .Config("a command name has 1 to 32 characters")
+    }
+}
+
+priv fn check_options(options: Vec<CommandOption>, depth: u64) fails { Error } {
+    if options.len() > 25 || depth > 2 {
+        fail .Config("use at most 25 options per level and two levels of subcommands")
+    }
+    let names: Set<str> = Set.new()
+    let optional = false
+    let groups = [0u64 for o in options if o.kind is .SubCommand | .SubCommandGroup].len()
+    if groups > 0 && groups < options.len() {
+        fail .Config("a command has subcommands or options, not both on one level")
+    }
+    for option in options {
+        check_label(option.name, option.description)?
+        if names.contains(option.name) { fail .Config("option names must be unique") }
+        let _ = names.insert(option.name.clone())
+        if optional && option.required { fail .Config("put required options first") }
+        if !option.required { optional = true }
+        if option.choices.len() > 25 || (option.autocomplete && !option.choices.is_empty()) {
+            fail .Config("choose autocomplete or up to 25 fixed choices")
+        }
+        if !option.options.is_empty() {
+            if !(option.kind is .SubCommand | .SubCommandGroup) {
+                fail .Config("only subcommands and groups can contain options")
+            }
+            if option.kind is .SubCommandGroup {
+                for inner in option.options {
+                    if !(inner.kind is .SubCommand) { fail .Config("a group of subcommands only contains subcommands") }
+                }
+            }
+            check_options(option.options, depth + 1)?
+        }
+    }
+}

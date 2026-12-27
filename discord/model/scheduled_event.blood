@@ -1,0 +1,5 @@
+/// Scheduled events.
+namespace discord
+
+/// The address of the picture at the top.
+pub fn ScheduledEvent.image_url(e: ScheduledEvent) -> Option<str> { picture("guild-events/${e.id}", e.image) }

@@ -1,0 +1,296 @@
+/// Messages, received and sent.
+namespace discord
+
+/// Opens the message in Discord.
+pub fn Message.url(m: Message) -> str {
+    let place = match m.guild_id { .Some(id) => "$id", .None => "@me" }
+    "https://discord.com/channels/$place/${m.channel_id}/${m.id}"
+}
+
+/// A message to send.
+///
+/// Wherever a function takes one, plain text or an [[Embed]] works too.
+///
+/// ```blood
+/// ctx.api().create_message(channel_id, discord.MessageOptions {
+///     content: "Choose:",
+///     components: [.buttons([discord.Button.new(.Success, "yes", "Yes")])],
+/// })?
+/// ```
+@derive(Eq, Show)
+pub struct MessageOptions {
+    /// Up to 2000 characters.
+    pub content: str = "",
+    pub embeds: Vec<Embed> = [],
+    pub components: Vec<Component> = [],
+    pub files: Vec<File> = [],
+    pub poll: Option<NewPoll> = .None,
+    /// Up to three stickers of the server.
+    pub sticker_ids: Vec<StickerId> = [],
+    /// `.None` uses the client's setting: see `discord.rest.Config`.
+    pub allowed_mentions: Option<AllowedMentions> = .None,
+    /// Makes this a reply.
+    pub reply_to: Option<MessageId> = .None,
+    /// Forwards this message instead of writing one. Leave the rest empty.
+    pub forward: Option<(ChannelId, MessageId)> = .None,
+    /// Reads the message aloud.
+    pub tts: bool = false,
+    /// Only the person who used the command or button sees it. Only for interactions.
+    pub ephemeral: bool = false,
+    /// Sends it without a notification.
+    pub silent: bool = false,
+    /// Hides the previews of links.
+    pub suppress_embeds: bool = false,
+    /// Other message flags, as bits.
+    pub flags: u64 = 0,
+}
+
+/// Changes to a message. `.None` leaves a part as it is. If `components` are a layout, `content` and `embeds` go.
+@derive(Eq, Show)
+pub struct MessageEdit {
+    pub content: Option<str> = .None,
+    pub embeds: Option<Vec<Embed>> = .None,
+    pub components: Option<Vec<Component>> = .None,
+    /// Files to add. The ones already there stay. Discord only gets their descriptions together with
+    /// `attachments`.
+    pub files: Vec<File> = [],
+    /// The attachments to keep. `.None` keeps all.
+    pub attachments: Option<Vec<AttachmentId>> = .None,
+    /// Hides or shows the previews of links.
+    pub suppress_embeds: Option<bool> = .None,
+    pub allowed_mentions: Option<AllowedMentions> = .None,
+    /// Only for the answer after "thinking…". Discord doesn't add a poll to a message that is there.
+    pub poll: Option<NewPoll> = .None,
+}
+
+/// A file to upload.
+@derive(Eq)
+pub struct File {
+    pub name: str,
+    pub data: Vec<u8>,
+    /// Alternative text for people who can't see it.
+    pub description: Option<str> = .None,
+}
+
+/// A file from its name and contents.
+pub fn File.new(name: str, move data: Vec<u8>) -> File { File { name: name.clone(), data } }
+
+impl std.Show for File {
+    fn show(f: Self, mut out: str) { out.push("File { name: ${f.name}, ${f.data.len()} bytes }") }
+}
+
+/// Pings nobody.
+pub fn AllowedMentions.none() -> AllowedMentions { AllowedMentions { parse: [], replied_user: false } }
+
+/// Pings everybody the text names, `@everyone` and roles included.
+pub fn AllowedMentions.all() -> AllowedMentions { AllowedMentions { parse: [.Users, .Roles, .Everyone] } }
+
+/// What can be sent as a message: text, an [[Embed]], or [[MessageOptions]].
+pub trait IntoMessage { fn into_message(x: Self) -> MessageOptions; }
+
+impl IntoMessage for str { fn into_message(x: Self) -> MessageOptions { MessageOptions { content: x.clone() } } }
+impl IntoMessage for Embed { fn into_message(x: Self) -> MessageOptions { MessageOptions { embeds: [x.clone()] } } }
+impl IntoMessage for MessageOptions { fn into_message(x: Self) -> MessageOptions { x.clone() } }
+
+/// What a message can become: new text, an [[Embed]], or a [[MessageEdit]].
+pub trait IntoEdit { fn into_edit(x: Self) -> MessageEdit; }
+
+impl IntoEdit for str { fn into_edit(x: Self) -> MessageEdit { MessageEdit { content: .Some(x.clone()) } } }
+impl IntoEdit for Embed { fn into_edit(x: Self) -> MessageEdit { MessageEdit { embeds: .Some([x.clone()]) } } }
+impl IntoEdit for MessageEdit { fn into_edit(x: Self) -> MessageEdit { x.clone() } }
+
+/// The message as a change to "thinking…", which has no attachments yet. Whether only the person sees it
+/// was decided by `defer_reply`, so `ephemeral` isn't part of the change.
+priv fn as_edit(m: MessageOptions) -> MessageEdit fails { Error } {
+    if !m.sticker_ids.is_empty() || m.forward is .Some(_) {
+        fail .Interaction("after `defer_reply`, the answer can't have stickers or forward a message")
+    }
+    if m.silent || m.tts { fail .Interaction("after `defer_reply`, the answer can't be `silent` or `tts`") }
+    let others = m.flags - (m.flags & (EPHEMERAL | SUPPRESS_EMBEDS | HAS_LAYOUT))
+    if others != 0 { fail .Interaction("after `defer_reply`, the answer can't have the flags $others") }
+    MessageEdit {
+        attachments: .Some([]), poll: m.poll.clone(),
+        content: .Some(m.content.clone()), embeds: .Some(m.embeds.clone()), components: .Some(m.components.clone()),
+        files: m.files.clone(),
+        suppress_embeds: if m.suppress_embeds || m.flags & SUPPRESS_EMBEDS != 0 { .Some(true) } else { .None },
+        allowed_mentions: m.allowed_mentions.clone(),
+    }
+}
+
+/// Whether only the person will see the message: `ephemeral`, or the same bit in `flags`.
+pub fn discord.internal.is_ephemeral(m: MessageOptions) -> bool { m.ephemeral || m.flags & EPHEMERAL != 0 }
+
+/// The message with its visibility in `ephemeral` only.
+priv fn with_visibility(m: MessageOptions) -> MessageOptions {
+    MessageOptions { ephemeral: discord.internal.is_ephemeral(m), flags: m.flags - (m.flags & EPHEMERAL), ..m.clone() }
+}
+
+@derive(std.Json)
+priv struct WireFile {
+    id: u64,
+    @std.Json(omit_empty)
+    filename: str,
+    @std.Json(omit_empty)
+    description: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct WireMessage {
+    @std.Json(omit_empty)
+    content: str = "",
+    @std.Json(omit_empty)
+    embeds: Vec<Embed> = [],
+    @std.Json(omit_empty)
+    components: Vec<Component> = [],
+    @std.Json(omit_empty)
+    attachments: Vec<WireFile> = [],
+    @std.Json(omit_empty)
+    poll: Option<NewPoll> = .None,
+    @std.Json(omit_empty)
+    sticker_ids: Vec<StickerId> = [],
+    allowed_mentions: AllowedMentions,
+    @std.Json(omit_empty)
+    message_reference: Option<MessageReference> = .None,
+    @std.Json(omit_empty)
+    tts: Option<bool> = .None,
+    @std.Json(omit_empty)
+    flags: Option<u64> = .None,
+    @std.Json(omit_empty)
+    nonce: str = "",
+    @std.Json(omit_empty)
+    enforce_nonce: Option<bool> = .None,
+    @std.Json(omit_empty)
+    username: str = "",
+    @std.Json(omit_empty)
+    avatar_url: str = "",
+    @std.Json(omit_empty)
+    thread_name: str = "",
+    @std.Json(omit_empty)
+    applied_tags: Vec<ForumTagId> = [],
+}
+
+@derive(std.Json)
+priv struct WireEdit {
+    /// `.Some(.None)` is `null`, which takes the text away.
+    @std.Json(omit_empty)
+    content: Option<Option<str>> = .None,
+    @std.Json(omit_empty)
+    embeds: Option<Vec<Embed>> = .None,
+    @std.Json(omit_empty)
+    components: Option<Vec<Component>> = .None,
+    @std.Json(omit_empty)
+    attachments: Option<Vec<KeptFile>> = .None,
+    @std.Json(omit_empty)
+    poll: Option<NewPoll> = .None,
+    @std.Json(omit_empty)
+    flags: Option<u64> = .None,
+    allowed_mentions: AllowedMentions,
+}
+
+/// An attachment that stays, or the place of a file that is added.
+@derive(std.Json)
+priv struct KeptFile {
+    id: Snowflake,
+    @std.Json(omit_empty)
+    filename: str = "",
+    @std.Json(omit_empty)
+    description: Option<str> = .None,
+}
+
+priv const SUPPRESS_EMBEDS: u64 = 1 << 2
+priv const EPHEMERAL: u64 = 1 << 6
+priv const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12
+priv const HAS_LAYOUT: u64 = 1 << 15
+
+priv fn wire_files(files: Vec<File>) -> Vec<WireFile> {
+    [WireFile { id: i, filename: files[i].name.clone(), description: files[i].description.clone() } for i in 0..files.len()]
+}
+
+/// The message as Discord's API takes it. Files are described here, but their contents aren't
+/// included. If there is a `nonce`, Discord drops a second message with the same one, so a send
+/// can be repeated safely.
+pub fn MessageOptions.to_body(m: MessageOptions, nonce: str = "") -> str { std.json.encode(wire_message(m, nonce)) }
+
+/// How a webhook's message differs from others.
+@derive(Eq, Show)
+pub struct WebhookOptions {
+    /// Shown instead of the webhook's own name and avatar.
+    pub username: str = "",
+    pub avatar_url: str = "",
+    /// Posts in this thread.
+    pub thread_id: Option<ChannelId> = .None,
+    /// Starts a post with this name, if the webhook is for a forum.
+    pub thread_name: str = "",
+    pub applied_tags: Vec<ForumTagId> = [],
+}
+
+/// The message as a webhook takes it.
+pub fn MessageOptions.to_webhook_body(m: MessageOptions, options: WebhookOptions) -> str {
+    let w = wire_message(m, "")
+    w.username = options.username.clone()
+    w.avatar_url = options.avatar_url.clone()
+    w.thread_name = options.thread_name.clone()
+    w.applied_tags = options.applied_tags.clone()
+    std.json.encode(w)
+}
+
+priv fn wire_message(m: MessageOptions, nonce: str) -> WireMessage {
+    let flags = m.flags | (if m.ephemeral { EPHEMERAL } else { 0 }) | (if m.silent { SUPPRESS_NOTIFICATIONS } else { 0 })
+        | (if m.suppress_embeds { SUPPRESS_EMBEDS } else { 0 }) | (if has_layout(m.components) { HAS_LAYOUT } else { 0 })
+    let reference: Option<MessageReference> = match m.forward {
+        .Some(from) => .Some(MessageReference {
+            kind: .Some(.Forward), channel_id: .Some(from.0), message_id: .Some(from.1),
+        }),
+        .None => match m.reply_to { .Some(id) => .Some(MessageReference { message_id: .Some(id) }), .None => .None },
+    }
+    WireMessage {
+        content: m.content.clone(),
+        embeds: outgoing_embeds(m.embeds),
+        components: [outgoing_component(x) for x in m.components],
+        attachments: wire_files(m.files),
+        poll: m.poll.clone(),
+        sticker_ids: m.sticker_ids.clone(),
+        allowed_mentions: m.allowed_mentions.clone() ?? AllowedMentions {},
+        message_reference: reference,
+        tts: if m.tts { .Some(true) } else { .None },
+        flags: if flags == 0 { .None } else { .Some(flags) },
+        nonce: nonce.clone(),
+        enforce_nonce: if nonce.is_empty() { .None } else { .Some(true) },
+    }
+}
+
+/// The change as Discord's API takes it, without the contents of files.
+pub fn MessageEdit.to_body(m: MessageEdit) -> str {
+    let layout = if m.components is .Some(list) { has_layout(list) } else { false }
+    let flags = (if m.suppress_embeds ?? false { SUPPRESS_EMBEDS } else { 0 }) | (if layout { HAS_LAYOUT } else { 0 })
+    let attachments: Option<Vec<KeptFile>> = match m.attachments {
+        .Some(kept) => {
+            // With this list Discord drops everything that isn't in it, new files included.
+            let all = [KeptFile { id: Snowflake.new(id.get()) } for id in kept]
+            for i in 0..m.files.len() {
+                all.push(KeptFile {
+                    id: Snowflake.new(i), filename: m.files[i].name.clone(),
+                    description: m.files[i].description.clone(),
+                })
+            }
+            .Some(all)
+        },
+        .None => .None,
+    }
+    std.json.encode(WireEdit {
+        // Discord refuses a layout as long as the message still has these. What was asked for is sent as it
+        // is, also if Discord refuses it with a layout.
+        content: if m.content is .Some(text) {
+            .Some(.Some(text.clone()))
+        } else if layout { .Some(.None) } else { .None },
+        attachments, poll: m.poll.clone(),
+        embeds: if m.embeds is .Some(items) {
+            .Some(outgoing_embeds(items))
+        } else if layout { .Some([]) } else { .None },
+        components: match m.components {
+            .Some(items) => .Some([outgoing_component(x) for x in items]), .None => .None
+        },
+        flags: if layout || m.suppress_embeds.is_some() { .Some(flags) } else { .None },
+        allowed_mentions: m.allowed_mentions.clone() ?? AllowedMentions {},
+    })
+}

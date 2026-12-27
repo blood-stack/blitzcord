@@ -1,0 +1,57 @@
+/// Commands: what a bot tells Discord it can do.
+namespace discord
+
+/// A slash command.
+pub fn Command.new(name: str, description: str) -> Command {
+    Command { name: name.clone(), description: description.clone() }
+}
+
+/// Adds an option. Required options come before the others.
+pub fn Command.with_option(move c: Command, option: CommandOption) -> Command { c.options.push(option.clone()); c }
+
+/// Shows the command only to members with all of these permissions. The server's admins can change it.
+pub fn Command.with_default_member_permissions(move c: Command, list: Vec<Permission>) -> Command {
+    c.default_member_permissions = .Some(Permissions.of(list))
+    c
+}
+
+/// An option that people can leave out. [[CommandOption.required]] changes that.
+pub fn CommandOption.new(kind: OptionType, name: str, description: str) -> CommandOption {
+    CommandOption { kind, name: name.clone(), description: description.clone() }
+}
+
+/// The user can't leave this option out.
+pub fn CommandOption.required(move o: CommandOption) -> CommandOption { o.required = true; o }
+
+/// Adds a value to pick from.
+pub fn CommandOption.with_choice(move o: CommandOption, name: str, value: ChoiceValue) -> CommandOption {
+    o.choices.push(Choice { name: name.clone(), value: value.clone() })
+    o
+}
+
+/// Adds an option to a subcommand, or a subcommand to a group.
+pub fn CommandOption.with_option(move o: CommandOption, inner: CommandOption) -> CommandOption {
+    o.options.push(inner.clone()); o
+}
+
+/// What a choice stands for.
+@derive(Eq, Show)
+pub enum ChoiceValue { String(str), Integer(i64), Number(f64) }
+
+impl std.Json for ChoiceValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .String(s) => s.to_json(mut out, mut at),
+            .Integer(n) => n.to_json(mut out, mut at),
+            .Number(n) => n.to_json(mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let raw: RawJson = std.Json.from_json_at(bytes, mut at, depth)?
+        if raw.json.starts_with("\"") { return .String(std.json.decode(raw.json)?) }
+        if (try std.json.decode<i64>(raw.json)) is .Ok(n) { return .Integer(n) }
+        .Number(std.json.decode(raw.json)?)
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a value", found: .Missing } }
+}

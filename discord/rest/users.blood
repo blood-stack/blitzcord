@@ -1,0 +1,43 @@
+/// Users, and what they have allowed the app.
+namespace discord.rest
+
+/// The user.
+pub fn Client.get_user(c: Client, user: discord.UserId) -> discord.User needs { Io } fails { discord.Error } {
+    fetch(c, "/users/$user")?
+}
+
+/// The bot itself.
+pub fn Client.get_current_user(c: Client) -> discord.User needs { Io } fails { discord.Error } {
+    fetch(c, "/users/@me")?
+}
+
+/// Changes the bot's name, avatar or banner.
+pub fn Client.edit_current_user(c: Client, edit: discord.CurrentUserEdit) -> discord.User
+    needs { Io } fails { discord.Error } {
+    change(c, route_of(.Patch, "/users/@me"), json: std.json.encode(edit))?
+}
+
+/// Needs the `connections` scope.
+pub fn Client.get_current_user_connections(c: Client) -> Vec<discord.Connection> needs { Io } fails { discord.Error } {
+    fetch(c, "/users/@me/connections")?
+}
+
+/// Needs the `role_connections.write` scope, like the next one.
+pub fn Client.get_role_connection(c: Client, app: discord.ApplicationId) -> discord.RoleConnection
+    needs { Io } fails { discord.Error } {
+    fetch(c, "/users/@me/applications/$app/role-connection")?
+}
+
+/// Tells Discord about the user, for linked roles.
+pub fn Client.set_role_connection(
+    c: Client,
+    app: discord.ApplicationId,
+    connection: discord.RoleConnection,
+) -> discord.RoleConnection needs { Io } fails { discord.Error } {
+    change(c, route_of(.Put, "/users/@me/applications/$app/role-connection"), json: std.json.encode(connection))?
+}
+
+/// Takes back what [[Client.set_role_connection]] has told.
+pub fn Client.delete_role_connection(c: Client, app: discord.ApplicationId) needs { Io } fails { discord.Error } {
+    tell(c, route_of(.Delete, "/users/@me/applications/$app/role-connection"))?
+}

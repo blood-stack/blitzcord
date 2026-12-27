@@ -1,0 +1,113 @@
+/// What members may do.
+namespace discord
+
+/// A set of permissions.
+@derive(Copy, Eq)
+pub struct Permissions { pub bits: u64 = 0 }
+
+/// The set with these permissions.
+pub fn Permissions.of(list: Vec<Permission>) -> Permissions {
+    let bits: u64 = 0
+    for p in list { bits |= 1 << p.bit() }
+    Permissions { bits }
+}
+
+/// True if `p` is allowed. Administrators may do everything.
+pub fn Permissions.contains(set: Permissions, p: Permission) -> bool {
+    let wanted: u64 = (1 << p.bit()) | (1 << Permission.Administrator.bit())
+    set.bits & wanted != 0
+}
+
+/// The permissions in `wanted` that `set` doesn't have.
+pub fn Permissions.missing(set: Permissions, wanted: Permissions) -> Vec<Permission> {
+    if set.contains(.Administrator) { return [] }
+    [p for p in std.Variants.values<Permission>() if wanted.bits & ~set.bits & (1 << p.bit()) != 0]
+}
+
+impl std.Show for Permissions { fn show(x: Self, mut out: str) { out.push_u64(x.bits) } }
+
+/// Discord sends permissions as a decimal string, because there may be more than 64 of them one
+/// day. The ones past the 64th are dropped.
+impl std.Json for Permissions {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { "${x.bits}".to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        let bits: u64 = 0
+        for i in 0..text.len() {
+            if !is_digit(text.byte(i)) { fail std.json.Bad { at: start, expected: "permissions", found: .Str } }
+            let digit: u64 = (text.byte(i) - '0').to_u64()
+            bits = bits.wrapping_mul(10u64).wrapping_add(digit)
+        }
+        Permissions { bits }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Permissions {} }
+}
+
+/// What `member` may do in `channel`, worked out the way Discord does. Returns nothing at all if
+/// `member.user` is missing.
+///
+/// Permissions that are of no use are left out: who can't see a channel can do nothing in it. Pass
+/// the time as `now` to count timeouts too. For a thread, pass the channel it is in, and `in_thread`:
+/// writing there needs `SendMessagesInThreads` instead of `SendMessages`.
+///
+/// In an interaction you don't need this: `interaction.member` already has `permissions`.
+pub fn permissions_in(
+    guild: Guild,
+    channel: Channel,
+    member: Member,
+    now: Option<std.time.Timestamp> = .None,
+    in_thread: bool = false,
+) -> Permissions {
+    let .Some(user) = member.user else { return Permissions {} }
+    let everything = Permissions { bits: std.u64.MAX }
+    if user.id == guild.owner_id { return everything }
+    // The @everyone role has the server's own id.
+    let bits: u64 = 0
+    for role in guild.roles {
+        if role.id == guild.id.everyone() || member.roles.contains(role.id) { bits |= role.permissions.bits }
+    }
+    if (Permissions { bits }).contains(.Administrator) { return everything }
+
+    let allow: u64 = 0
+    let deny: u64 = 0
+    for o in channel.permission_overwrites {
+        if o.who is .Role(id) && id == guild.id.everyone() { bits = (bits & ~o.deny.bits) | o.allow.bits }
+    }
+    for o in channel.permission_overwrites {
+        if o.who is .Role(id) && id != guild.id.everyone() && member.roles.contains(id) {
+            allow |= o.allow.bits
+            deny |= o.deny.bits
+        }
+    }
+    bits = (bits & ~deny) | allow
+    for o in channel.permission_overwrites {
+        if o.who is .Member(id) && id == user.id { bits = (bits & ~o.deny.bits) | o.allow.bits }
+    }
+    if now is .Some(t) && is_timed_out(member, t) { bits &= Permissions.of([.ViewChannel, .ReadMessageHistory]).bits }
+    usable(bits, channel.kind, if in_thread { .SendMessagesInThreads } else { .SendMessages })
+}
+
+/// True if a moderator has silenced the member at time `now`.
+pub fn is_timed_out(member: Member, now: std.time.Timestamp) -> bool {
+    let .Some(until) = member.communication_disabled_until else { return false }
+    match (try std.time.parse_rfc3339(until)) { .Ok(t) => t.ns > now.ns, .Err(_) => false }
+}
+
+/// Drops what the member can't use because something else is missing.
+priv fn usable(bits: u64, kind: ChannelType, to_write: Permission) -> Permissions {
+    let has = Permissions { bits }
+    if !has.contains(.ViewChannel) { return Permissions {} }
+    let useless: u64 = 0
+    if !has.contains(to_write) {
+        useless |= Permissions.of([.MentionEveryone, .SendTtsMessages, .AttachFiles, .EmbedLinks]).bits
+    }
+    if kind is .GuildVoice | .GuildStageVoice && !has.contains(.Connect) {
+        useless |= Permissions.of([
+            .Speak, .Stream, .UseVad, .PrioritySpeaker, .MuteMembers, .DeafenMembers, .MoveMembers, .UseSoundboard,
+            .UseExternalSounds, .ManageChannels,
+        ]).bits
+    }
+    Permissions { bits: bits & ~useless }
+}

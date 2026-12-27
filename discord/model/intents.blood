@@ -1,0 +1,9 @@
+/// Which events Discord should send.
+namespace discord
+
+/// The intents as the number Discord takes.
+pub fn intent_bits(list: Vec<Intent>) -> u64 {
+    let bits: u64 = 0
+    for i in list { bits |= 1 << i.bit() }
+    bits
+}

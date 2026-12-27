@@ -1,0 +1,106 @@
+/// Reading what Discord sends, even if it isn't quite as described.
+namespace discord
+
+/// Reads JSON with `read`. A `null` that Discord's description doesn't mention must not cost the bot a whole
+/// event, so a value that is `null` and can't be read counts as missing.
+///
+/// Only that one `null` goes, found by its name and where it is. Every other `null` stays, also one with the
+/// same name somewhere else, because it can have a meaning: see [[RoleTags]].
+pub fn discord.internal.lenient<T>(json: [u8], read: [u8] -> Result<T, std.json.Bad>) -> T fails { std.json.Bad } {
+    let text: Vec<u8> = []
+    let changed = false
+    loop {
+        match move read(if changed { text.view_of() } else { json }) {
+            .Ok(x) => return x,
+            .Err(bad) => {
+                // Something needs what is missing.
+                if !(bad.found is .Null) { fail bad }
+                let out = std.bytes.Bytes.with_capacity(json.len())
+                if !changed {
+                    // Places are counted in the text without spaces, so it is read again like that first.
+                    let _ = put_without(mut out, std.json.Cursor.new(json), Null { at: NOWHERE }, [])?
+                } else {
+                    let null = Null { at: bad.offset(), key: bad.field.clone() }
+                    if !put_without(mut out, std.json.Cursor.new(text.view_of()), null, [])? { fail bad }
+                }
+                text = out.into_vec()
+                changed = true
+            },
+        }
+    }
+}
+
+priv const NOWHERE: u64 = std.u64.MAX
+
+/// What is passed on once the null is found.
+priv const NO_NULL: Null = Null { at: NOWHERE }
+
+/// The `null` that can't be read. `at` counts from the start of the value that was being read, which can be
+/// a part of the whole that is read by itself, such as the data of an interaction.
+priv struct Null { at: u64, key: Option<str> = .None }
+
+/// Whether a `null` that starts at `here` is the one, inside values that start at `starts`.
+priv fn Null.is_at(n: Null, here: u64, starts: Vec<u64>) -> bool {
+    for s in starts { if here - s == n.at { return true } }
+    false
+}
+
+/// Copies a value without spaces, and without the `null`, which is a member or an item of a list. Returns
+/// false if there is none. The value is a map that holds the `null` if `is_named` is true.
+priv fn put_without(
+    mut out: std.bytes.Bytes,
+    value: std.json.Cursor,
+    null: Null,
+    starts: Vec<u64>,
+    is_named: bool = false,
+) -> bool fails { std.json.Bad } {
+    let rest = value
+    let first = true
+    let found = null.at == NOWHERE
+    let inside = starts.clone()
+    inside.push(out.len())
+    match value.kind()? {
+        .Object => {
+            out.push_byte('{')
+            while rest.next_field()? is .Some(f) {
+                let comma: u64 = if first { 0 } else { 1 }
+                // `"key":` comes before the value.
+                let here = out.len() + comma + f.key_raw.len() + 3
+                let named = if null.key is .Some(key) { f.key_eq(key) } else { true }
+                if !found && (named || is_named) && f.value.kind()? is .Null && null.is_at(here, inside) {
+                    found = true
+                    continue
+                }
+                if !first { out.push_byte(',') }
+                first = false
+                out.push_byte('"')
+                out.push_bytes(f.key_raw)
+                out.push_str("\":")
+                let gone = if found { put_without(mut out, f.value, NO_NULL, inside, named)? } else {
+                    put_without(mut out, f.value, null, inside, named)?
+                }
+                if gone { found = true }
+            }
+            out.push_byte('}')
+        },
+        .Array => {
+            out.push_byte('[')
+            while rest.next_elem()? is .Some(x) {
+                let comma: u64 = if first { 0 } else { 1 }
+                if !found && x.kind()? is .Null && null.is_at(out.len() + comma, inside) {
+                    found = true
+                    continue
+                }
+                if !first { out.push_byte(',') }
+                first = false
+                let gone = if found {
+                    put_without(mut out, x, NO_NULL, inside)?
+                } else { put_without(mut out, x, null, inside)? }
+                if gone { found = true }
+            }
+            out.push_byte(']')
+        },
+        _ => out.push_bytes(value.raw()?),
+    }
+    found && null.at != NOWHERE
+}

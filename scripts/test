@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs every test, in groups side by side. Prints one line for each group.
+set -uo pipefail
+case "${1:-}" in -h|--help) echo "usage: scripts/test   (exit 0 only if every group passes)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
+cd "$(dirname "$0")/.." || exit 2
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+logs=$(mktemp -d) || exit 2
+trap 'rm -rf "$logs"' EXIT
+pids=()
+group() {
+  local name=$1; shift
+  { if timeout 300 blood test "$@" >"$logs/$name" 2>&1; then echo "PASS $name $(grep -oE 'passed=[0-9]+' "$logs/$name" | tail -1)"
+    else tail -60 "$logs/$name"; echo "FAIL $name"; exit 1; fi; } &
+  pids+=($!)
+}
+group model discord/model
+group gateway discord/gateway discord/store
+group rest discord/rest
+group bot discord/commands discord/*_tests.blood
+[ ! -d blitzcord ] || group blitzcord blitzcord bot
+rc=0
+for p in "${pids[@]}"; do wait "$p" || rc=1; done
+exit $rc

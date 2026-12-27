@@ -1,0 +1,40 @@
+/// Events: what happens on Discord while the bot is connected.
+namespace discord
+
+impl std.Show for Event { fn show(e: Self, mut out: str) { out.push(e.name()) } }
+
+/// The app that the bot belongs to.
+@derive(Copy, Eq, Show, std.Json)
+pub struct ReadyApplication { pub id: ApplicationId }
+
+/// A server with everything in it.
+@derive(Eq, Show, std.Json)
+pub struct GuildCreate {
+    @std.Json(flatten)
+    pub guild: Guild,
+    pub channels: Vec<Channel> = [],
+    pub threads: Vec<Channel> = [],
+    /// With the `GuildVoiceStates` intent. `guild_id` is missing in them.
+    pub voice_states: Vec<VoiceState> = [],
+    /// The bot, and with the `GuildMembers` and `GuildPresences` intents those who are online.
+    pub members: Vec<Member> = [],
+    pub presences: Vec<PresenceUpdate> = [],
+    pub stage_instances: Vec<StageInstance> = [],
+    pub guild_scheduled_events: Vec<ScheduledEvent> = [],
+    pub soundboard_sounds: Vec<Sound> = [],
+    /// True if the bot has just joined the server. Otherwise it was there already, and the shard has connected or
+    /// an outage is over. The client finds this out: Discord doesn't say.
+    pub is_new: bool = false,
+    /// When the bot joined, in ISO 8601.
+    pub joined_at: Option<str> = .None,
+    /// True if `members` isn't complete because the server is large.
+    pub large: bool = false,
+}
+
+/// Reads the event that Discord calls `name`. Never fails: see [[Event.Other]] and
+/// [[Event.Malformed]].
+pub fn Event.from_json(name: str, json: [u8]) -> Event {
+    try {
+        discord.internal.lenient(json) { j => try read_event(name, j) }?
+    } catch { bad => .Malformed { name: name.clone(), reason: bad.format() } }
+}

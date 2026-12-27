@@ -1,0 +1,181 @@
+/// From an event to the bot's own function.
+namespace discord
+
+/// Connects to Discord and calls your function for every event until [[Client.stop]]. [[cli.run]] does
+/// this for a program of its own. Up to [[Options.concurrency]] events are handled at once: they are
+/// taken in the order in which they arrive, and a slow one doesn't hold up the others. Services of your own
+/// that your function uses must be `shareable`.
+pub fn Client.run<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result<(), E>) needs { Io } fails { Error } {
+    c.prepare<A>()?
+    if c.options.intents is .Only(list) && !unreachable(A.wants(), list).is_empty() {
+        Observer.observe(.Unreachable { events: unreachable(A.wants(), list) })
+    }
+    let ended: Result<(), Error> = scope {
+        let shards = fork { c.connect()? }
+        c.work(on)
+        shards.join()
+    }
+    match move ended {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+/// Handles waiting events until the client stops, as many at once as [[Options.concurrency]] says.
+/// [[Client.run]] does this next to the connection.
+pub fn Client.work<A: Events, E: std.Show>(c: Client, on: (Context, A) -> Result<(), E>) needs { Io } {
+    // Only the one whose turn it is waits for the next event. If all did, each event would wake them all.
+    let turn = std.sync.Mutex.new(())
+    scope {
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..std.num.max(c.options.concurrency, 1) { crew.push_linear(move fork { work_alone(c, turn, on) }) }
+        std.Vec.drain_with(move crew) { move one => one.join_ok() }
+    }
+    std.sync.Mutex.into_inner(move turn)
+}
+
+priv fn work_alone<A: Events, E: std.Show>(c: Client, turn: std.sync.Mutex<()>, on: (Context, A) -> Result<(), E>)
+    needs { Io } {
+    while turn.with({ mut _t => next_queued(c) }) is .Some(item) {
+        let waited_ms = std.sys.Clock.now().saturating_sub(item.at) / 1_000_000
+        if waited_ms >= SLOW_QUEUE_MS {
+            Observer.observe(.Waited { event: discord.internal.subject(item.event), waited_ms })
+        }
+        let _ = c.handle_since(item.event, item.at, item.before, item.number, on)
+    }
+}
+
+/// Checks that `A` and the options can work, and only then registers the commands if the options say so.
+/// The [[Observer]] hears what changed. [[Client.run]] and [[Client.serve]] do this first.
+pub fn Client.prepare<A: Events>(c: Client) needs { Io } fails { Error } {
+    let commands = check_bot<A>(c.options)?
+    c.state.with { mut s => s.wants = .Some(A.wants()) }
+    if c.options.register is .No { return }
+    let done = c.register(commands, c.options.register, c.options.remove_other_commands)?
+    Observer.observe(.Registered(done))
+}
+
+/// The commands with their translations, if `A` and the options can work. Sends nothing.
+priv fn check_bot<A: Events>(options: Options) -> Vec<Command> fails { Error } {
+    let commands = check_events<A>()?
+    check_settings(options)?
+    for t in options.translations { translate(mut commands, t)? }
+    check_commands(commands)?
+    commands
+}
+
+/// Handles one event: reads it as `A`, checks its [[Rules]] and calls `on`. [[Client.work]] does this for
+/// every event. Call it yourself for events that arrive some other way.
+///
+/// It never answers by itself. What became of the event is the result, and the [[Observer]] hears about
+/// all that wasn't handled. If a rule doesn't hold, or the event can't be read, `on` gets the
+/// `Blocked` or `Invalid` variant of `A` if it has one, with the same context.
+pub fn Client.handle<A: Events, E: std.Show>(c: Client, event: Event, on: (Context, A) -> Result<(), E>) -> Outcome<E>
+    needs { Io } {
+    c.handle_since(event, 0, .None, 0, on)
+}
+
+/// Like [[Client.handle]], for an event that arrived at `arrived` by [[std.sys.Clock]], from which Discord's three
+/// seconds count.
+pub fn discord.internal.handle_arrived<A: Events, E: std.Show>(
+    c: Client,
+    event: Event,
+    arrived: u64,
+    on: (Context, A) -> Result<(), E>,
+) -> Outcome<E> needs { Io } {
+    c.handle_since(event, arrived, .None, 0, on)
+}
+
+/// Like [[Client.handle]], for an event that came through the queue. The arguments are as in [[Queued]].
+priv fn Client.handle_since<A: Events, E: std.Show>(
+    c: Client,
+    event: Event,
+    at: u64,
+    before: Option<CacheItem>,
+    number: u64,
+    on: (Context, A) -> Result<(), E>,
+) -> Outcome<E> needs { Io } {
+    let ctx = context_since(c, event, at)
+    if before is .Some(old) { ctx.before = .Some(old) }
+    let outcome = dispatch(ctx, on)
+    // A handler that called `wait_for` has it.
+    if outcome is .Unknown && is_taken(c, number) { return .Handled }
+    let shown: Outcome<str> = match outcome {
+        .Handled | .Ignored => return outcome,
+        .Failed { error, answer } => .Failed { error: std.text.show(error), answer },
+        .Unknown => .Unknown,
+        .Invalid(why) => .Invalid(why.clone()),
+        .Blocked(why) => .Blocked(why.clone()),
+    }
+    Observer.observe(.Dispatched { event: discord.internal.subject(ctx.event), outcome: shown })
+    outcome
+}
+
+priv fn dispatch<A: Events, E: std.Show>(ctx: Context, on: (Context, A) -> Result<(), E>) -> Outcome<E> needs { Io } {
+    let action = match (try Events.read<A>(ctx.event)) {
+        .Ok(.Some(action)) => action,
+        .Ok(.None) => return untaken(ctx.event, A.wants()),
+        .Err(why) => {
+            if A.invalid(why) is .Some(x) && on(ctx, x) is .Err(problem) {
+                return .Failed { error: problem, answer: ctx.answer() }
+            }
+            return .Invalid(why.clone())
+        },
+    }
+    let rules = if ctx.event is .InteractionCreate(i) && i.data is .Autocomplete(data) {
+        A.autocomplete_rules(data, 0) ?? Events.rules(action)
+    } else {
+        Events.rules(action)
+    }
+    if broken_rule(ctx, rules) is .Some(why) {
+        if A.blocked(why) is .Some(x) && on(ctx, x) is .Err(problem) {
+            return .Failed { error: problem, answer: ctx.answer() }
+        }
+        return .Blocked(why.clone())
+    }
+    match on(ctx, action) {
+        .Ok(_) => .Handled,
+        .Err(problem) => .Failed { error: problem, answer: ctx.answer() },
+    }
+}
+
+/// What became of an event that nothing in the bot's enum takes. `wants` has the names of those it does take.
+priv fn untaken<E>(event: Event, wants: Vec<str>) -> Outcome<E> {
+    match event {
+        // Discord waits for an answer to these.
+        .InteractionCreate(i) if i.data is .Command(_) | .Autocomplete(_) | .Component(_) | .ModalSubmit(_) => .Unknown,
+        // One that can't be read may well be a command of this bot.
+        .Malformed { name, reason } if name == "INTERACTION_CREATE" || wants.contains(name) => .Invalid(
+            .Malformed(reason.clone()),
+        ),
+        _ => .Ignored,
+    }
+}
+
+/// What the log calls the event, such as `/ban` or `message_create`. An event that wasn't read keeps
+/// Discord's name, such as `MESSAGE_CREATE`.
+pub fn discord.internal.subject(event: Event) -> str {
+    match event {
+        .Other { name, .. } | .Malformed { name, .. } => name.clone(),
+        .InteractionCreate(i) => match i.data {
+            .Command(data) | .Autocomplete(data) => "/${command_path(data)}",
+            .Component(data) => "click on ${id_kind(data.custom_id)}",
+            .ModalSubmit(data) => "form ${id_kind(data.custom_id)}",
+            _ => "interaction",
+        },
+        other => std.Name.name(other),
+    }
+}
+
+/// The id without the state in it, which may be about a person.
+priv fn id_kind(custom_id: str) -> str { custom_id.split(":")[0].clone() }
+
+/// The first rule that doesn't hold.
+priv fn broken_rule(ctx: Context, rules: Rules) -> Option<Blocked> {
+    let .InteractionCreate(i) = ctx.event else { return .None }
+    if rules.guild_only && i.guild_id is .None { return .Some(.GuildOnly) }
+    if rules.dm_only && i.guild_id is .Some(_) { return .Some(.DmOnly) }
+    let has = if i.member is .Some(m) { m.permissions ?? Permissions {} } else { Permissions {} }
+    let missing = has.missing(rules.permissions)
+    if missing.is_empty() { .None } else { .Some(.MissingPermissions(missing)) }
+}
