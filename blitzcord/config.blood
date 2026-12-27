@@ -1,0 +1,71 @@
+/// The settings of a bot, from `config.json`.
+namespace blitzcord
+
+/// Where the settings are, from the folder the bot is started in.
+pub const CONFIG: str = "config.json"
+
+/// View Channel, Send Messages and Read Message History.
+priv const PERMISSIONS: u64 = 68608
+priv const ZONE: str = "America/Toronto"
+
+/// Showing it leaves out the token.
+@derive(Show)
+pub struct Config {
+    pub token: std.Redacted<str>,
+    /// Commands are registered in this server only, where they appear at once. Without it, everywhere.
+    pub server: Option<discord.GuildId> = .None,
+    /// Shown as what the bot is doing.
+    pub status: str = "",
+    pub timezone: str = ZONE,
+    /// What the invite link asks for.
+    pub permissions: u64 = PERMISSIONS,
+}
+
+/// The file as it is written.
+@derive(std.Json)
+priv struct ConfigFile {
+    token: str = "",
+    server_id: str = "",
+    status: str = "",
+    timezone: str = "",
+    permissions: Option<u64> = .None,
+}
+
+/// Reads the settings from the text of the file.
+pub fn parse_config(text: str) -> Config fails { discord.Error } {
+    // The reason isn't passed on, because it could quote the token.
+    let file: ConfigFile = std.json.decode(text) catch {
+        _ => fail .Config("$CONFIG isn't valid. Run scripts/setup.sh to write it again"),
+    }
+    if file.token.trim().is_empty() { fail .Config("Missing bot token. Run scripts/setup.sh") }
+    let token = std.Redacted.new(file.token.trim())
+    let _ = discord.bot_id_of(token) catch {
+        _ => fail .Config("The token in $CONFIG isn't a bot token. Run scripts/setup.sh"),
+    }
+    let server: Option<discord.GuildId> = .None
+    if !file.server_id.trim().is_empty() {
+        let raw = std.num.parse_u64(file.server_id.trim()) ?? 0
+        if raw == 0 { fail .Config("server_id in $CONFIG isn't a server ID. Right-click the server in Discord and choose Copy Server ID") }
+        server = .Some(discord.GuildId.new(raw))
+    }
+    Config {
+        token, server, status: file.status.trim(),
+        timezone: if file.timezone.trim().is_empty() { ZONE } else { file.timezone.trim() },
+        permissions: file.permissions ?? PERMISSIONS,
+    }
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { discord.Error } {
+    let text = std.sys.Fs.read_text(path) catch {
+        _ => fail .Config("Can't read $path. Run scripts/setup.sh"),
+    }
+    parse_config(text)?
+}
+
+/// `base` with what the settings say about the server and the status.
+pub fn Config.options(c: Config, base: discord.Options) -> discord.Options {
+    let o = base.clone()
+    o.register = if c.server is .Some(id) { .Guild(id) } else { .Global }
+    if !c.status.is_empty() { o.presence = .Some(discord.Presence.new(.Online).with_activity(.Custom, c.status)) }
+    o
+}

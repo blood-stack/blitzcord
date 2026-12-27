@@ -1,0 +1,63 @@
+namespace blitzcord.config_tests
+
+/// Shaped like a token, for the bot with the ID 1.
+const TOKEN: str = "MQ.fake.token"
+
+fn refusal(text: str) -> str {
+    match (try blitzcord.parse_config(text)) { .Ok(_) => "", .Err(e) => std.text.show(e) }
+}
+
+test "a config never shows its token" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token"}"#)?
+    assert !std.text.show(c).contains("fake")
+    assert c.token.expose() == TOKEN
+}
+
+test "only the token is required" {
+    let c = blitzcord.parse_config(r#"{"token":" MQ.fake.token "}"#)?
+    assert c.token.expose() == TOKEN
+    assert c.server is .None
+    assert c.status == ""
+    assert c.timezone == "America/Toronto"
+    assert c.permissions == 68608
+}
+
+test "a missing token names the setup script" {
+    assert refusal("{}").contains("Missing bot token. Run scripts/setup.sh")
+}
+
+test "a broken file is refused without quoting it" {
+    let said = refusal(r#"{"token":"MQ.fake.token",,}"#)
+    assert said.contains("isn't valid")
+    assert !said.contains("fake")
+}
+
+test "something that isn't a token is refused without quoting it" {
+    let said = refusal(r#"{"token":"hunter2"}"#)
+    assert said.contains("isn't a bot token")
+    assert !said.contains("hunter2")
+}
+
+test "a server ID that isn't a number is refused" {
+    assert refusal(r#"{"token":"MQ.fake.token","server_id":"my server"}"#).contains("isn't a server ID")
+}
+
+test "commands go to the server if there is one, and everywhere otherwise" {
+    let one = blitzcord.parse_config(r#"{"token":"MQ.fake.token","server_id":"200"}"#)?
+    assert one.options(discord.Options {}).register == .Guild(discord.GuildId.new(200))
+    let all = blitzcord.parse_config(r#"{"token":"MQ.fake.token","server_id":""}"#)?
+    assert all.options(discord.Options {}).register == .Global
+}
+
+test "the status is shown, and other options are kept" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","status":"making tea"}"#)?
+    let o = c.options(discord.Options { concurrency: 3 })
+    assert o.concurrency == 3
+    assert o.presence is .Some(p) && p.to_body().contains("making tea")
+}
+
+test "a missing file names the setup script" {
+    provide { std.sys.MemFs } {
+        assert (try blitzcord.load_config("config.json")) is .Err(e) && std.text.show(e).contains("Run scripts/setup.sh")
+    }
+}

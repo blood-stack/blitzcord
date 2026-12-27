@@ -1,0 +1,7 @@
+/// `blitzcord`: starts a bot from `config.json`, with `/ping` built in. The engine is `discord`.
+Package {
+    name: "blitzcord"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
+}
