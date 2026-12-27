@@ -58,9 +58,13 @@ Run sequentially on `main`, using a fresh Codex session.
 - [x] Blood 0.0.25 started at load 7.59 with no upgrade running. Check, lint and scripts/test exited 0.
   Model 200, gateway 46, REST 88, bot 212 and blitzcord 33 passed (579 total). Thresholds unchanged.
   Offline /ping and /p returned uptime. /remind and /r confirmed tea in one minute. No reminders.json was created.
-- [ ] Approve only the 14 reviewed versions. Stop on any additional match.
-- [ ] Publish and compare local and remote main.
-- [ ] Run live checks with a disposable bot. Blood TLS remains unaudited.
+- [x] Installed 14 exact approvals from linux-config `f90577d0`. The original history reproduced 117 findings.
+  The candidate and all 13 outgoing commits passed after refresh. No extra approvals.
+- [x] Created [blood-stack/blitzcord](https://github.com/blood-stack/blitzcord) public and empty.
+  Local and remote main both resolved to `a19df32` after the first push.
+- [ ] No config.json present. Run scripts/setup.sh with a disposable bot on a dedicated server,
+  then scripts/run.sh check, scripts/run.sh invite and scripts/run.sh. All live-smoke checks above remain open.
+  Blood TLS remains unaudited. Both config.json and reminders.json are ignored.
 
 Keep the v0.5.0 engine and unrelated linux-config edits intact. Revert the upgrade as one commit if verification regresses.
 Remove only the added approval entries and refresh the installed policy to withdraw approval.
