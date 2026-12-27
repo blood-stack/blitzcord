@@ -11,10 +11,14 @@ You need Linux, Blood 0.0.25 in `~/.blood/bin`, Clang 19 or later, and `jq`.
 
 ```sh
 scripts/setup.sh        # asks for the token (hidden) and writes config.json
-scripts/run.sh check    # tests the login
-scripts/run.sh invite   # prints the link that adds the bot to a server
+scripts/run.sh invite   # open the printed link and authorize the bot
+scripts/run.sh check    # tests the login and command access
 scripts/run.sh          # runs the bot until Ctrl+C
 ```
+
+The reusable invite command works offline. It preselects `server_id` when set. Otherwise choose a server in Discord. The URL includes the bot ID and requested permissions. It never includes the token.
+
+If `check` reports Missing Access (403, code 50001) for guild commands, confirm `server_id` matches the intended server. Have a server manager open the printed link and authorize the bot and its commands. Run `scripts/run.sh check` again.
 
 Get the token from the [Developer Portal](https://discord.com/developers/applications): your app, **Bot**, **Reset Token**. No privileged intents are needed.
 

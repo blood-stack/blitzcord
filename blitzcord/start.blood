@@ -7,7 +7,7 @@ pub bundle Io = { discord.Io, std.sys.Env, std.sys.Fs, std.sys.Signals }
 priv const USAGE: str = "usage: run.sh             run the bot until Ctrl+C
        run.sh try /ping   use a command without Discord; `try` alone lists them
        run.sh check       test the login, and change nothing
-       run.sh invite      print the link that adds the bot to a server"
+       run.sh invite      print an offline invite link with the configured server preselected"
 
 /// How often [[start_with]] calls `tick`.
 priv const TICK_MS: u64 = 15_000
@@ -78,17 +78,30 @@ priv fn check<A: discord.Events>(options: discord.Options) needs { Io } fails { 
     let config = load_config(CONFIG)?
     let client = discord.Client.new(config.token, config.options(options))?
     defer client.close()
-    discord.cli.check<A>(client)?
+    discord.cli.check<A>(client) catch {
+        e => {
+            if e.code() == .Some(50001) && config.server is .Some(_) {
+                std.sys.Stdio.eprintln("Check server_id, then authorize the bot and rerun scripts/run.sh check:")
+                print_invite(config)?
+            }
+            fail e
+        },
+    }
 }
 
 priv fn invite() needs { Io } fails { discord.Error } {
-    let config = load_config(CONFIG)?
-    std.sys.Stdio.eprintln(invite_url(discord.bot_id_of(config.token)?, config.permissions))
+    print_invite(load_config(CONFIG)?)?
+}
+
+priv fn print_invite(config: Config) needs { std.sys.Stdio } fails { discord.Error } {
+    let url = invite_url(discord.bot_id_of(config.token)?, config.permissions)
+    if config.server is .Some(id) { url.push("&guild_id=$id") }
+    std.sys.Stdio.eprintln(url)
 }
 
 /// The link that adds the bot to a server.
 pub fn invite_url(bot: discord.UserId, permissions: u64) -> str {
-    "https://discord.com/oauth2/authorize?client_id=$bot&permissions=$permissions&scope=bot%20applications.commands"
+    discord.invite_url(discord.ApplicationId.new(bot.get()), discord.Permissions { bits: permissions })
 }
 
 /// Runs the client until Ctrl+C, SIGTERM or [[discord.Client.stop]]. This thread waits for the signals, and

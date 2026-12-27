@@ -7,7 +7,7 @@ if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
 usage: scripts/run.sh             run the bot until Ctrl+C
        scripts/run.sh try /ping   use a command without Discord; `try` alone lists them
        scripts/run.sh check       test the login, and change nothing
-       scripts/run.sh invite      print the link that adds the bot to a server
+       scripts/run.sh invite      print an offline invite link with the configured server preselected
 HELP
   exit 0
 fi

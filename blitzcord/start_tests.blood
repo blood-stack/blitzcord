@@ -44,6 +44,14 @@ test "invite prints a link for this bot, and not the token" {
     }
 }
 
+test "invite preselects the configured server and keeps custom permissions" {
+    provide { discord.Live } {
+        let said = typed(["invite"], .Some(r#"{"token":"MQ.fake.token","server_id":"200","permissions":2048}"#))
+        assert said.0 == 0
+        assert said.1 == "https://discord.com/oauth2/authorize?client_id=1&permissions=2048&scope=bot%20applications.commands&guild_id=200\n"
+    }
+}
+
 test "an unknown argument shows how to use the program" {
     provide { discord.Live } {
         let said = typed(["dance"], .None)
