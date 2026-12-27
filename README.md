@@ -7,7 +7,7 @@ A Discord bot in pure [Blood](https://github.com/anomalyco/blood) that you chang
 
 ## Quick start
 
-You need Linux, Blood 0.0.23 in `~/.blood/bin`, Clang 19 or later, and `jq`.
+You need Linux, Blood 0.0.25 in `~/.blood/bin`, Clang 19 or later, and `jq`.
 
 ```sh
 scripts/setup.sh        # asks for the token (hidden) and writes config.json

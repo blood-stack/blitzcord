@@ -12,7 +12,7 @@ HELP
   exit 0
 fi
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
-command -v blood >/dev/null || { echo 'Blood 0.0.23 is missing. See README.md, "Quick start".' >&2; exit 1; }
+command -v blood >/dev/null || { echo 'Blood 0.0.25 is missing. See README.md, "Quick start".' >&2; exit 1; }
 umask 077
 mkdir -p build
 log=$(mktemp)

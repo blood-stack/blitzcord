@@ -3,7 +3,7 @@
 set -uo pipefail
 case "${1:-}" in -h|--help) echo "usage: scripts/test   (exit 0 only if every group passes)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.." || exit 2
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.25}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 logs=$(mktemp -d) || exit 2
 trap 'rm -rf "$logs"' EXIT
 pids=()

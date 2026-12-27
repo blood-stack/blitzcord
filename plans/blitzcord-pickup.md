@@ -55,7 +55,9 @@ Run sequentially on `main`, using a fresh Codex session.
 ## Progress and review
 
 - [x] Reviewed the six transferred changes at `a0e39c5`. Only the toolchain pin, dependency revisions and related instructions changed.
-- [ ] Verify upgrade. Initial one-minute load exceeded 8. Keep the existing timeouts and test thresholds.
+- [x] Blood 0.0.25 started at load 7.59 with no upgrade running. Check, lint and scripts/test exited 0.
+  Model 200, gateway 46, REST 88, bot 212 and blitzcord 33 passed (579 total). Thresholds unchanged.
+  Offline /ping and /p returned uptime. /remind and /r confirmed tea in one minute. No reminders.json was created.
 - [ ] Approve only the 14 reviewed versions. Stop on any additional match.
 - [ ] Publish and compare local and remote main.
 - [ ] Run live checks with a disposable bot. Blood TLS remains unaudited.
