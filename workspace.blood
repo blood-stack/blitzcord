@@ -1,7 +1,7 @@
 /// blitzcord: `bot/` is the bot you edit, `blitzcord/` starts it, `discord/` is the engine.
 Workspace {
     toolchain: "0.0.23"
-    members: ["discord", "blitzcord"]
+    members: ["discord", "blitzcord", "bot"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

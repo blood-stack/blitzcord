@@ -1,0 +1,12 @@
+/// `bot`: the bot you edit. Start with `main.blood`.
+Package {
+    name: "bot"
+    version: "0.1.0"
+    entry: "bot.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "blitzcord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,86 @@
+namespace bot.main_tests
+
+const EST: i32 = -18_000
+
+/// What the bot says to this, typed or written by the person with the ID 500, and what it then remembers.
+fn say(f: discord.Fake, text: str) -> Vec<bot.Reminder> needs { discord.Io, std.sys.Fs } fails { discord.Error } {
+    let memory = bot.Memory { reminders: bot.Reminders.open("")?, zone: time.TimeZone.fixed(EST, "EST") }
+    defer memory.reminders.close()
+    if text.starts_with("/") {
+        f.run(text) { ctx, event => try bot.on_event(ctx, event, memory) }?
+    } else {
+        f.handle(f.message(text)) { ctx, event => try bot.on_event(ctx, event, memory) }
+    }
+    memory.reminders.waiting()
+}
+
+test "remind and r confirm and remember the same thing" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        for name in ["/remind", "/r"] {
+            let kept = say(f, "$name description:make tea when:2h")?
+            assert f.reply().content.starts_with("⏰ Reminder set for 20") && f.reply().content.ends_with(": make tea")
+            assert kept.len() == 1
+            assert kept[0].text == "make tea"
+            assert kept[0].user == discord.UserId.new(500)
+            assert kept[0].channel == discord.ChannelId.new(100)
+        }
+    }
+}
+
+test "someone else can be reminded" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        assert say(f, "/r description:tea when:1m user:@77")?[0].user == discord.UserId.new(77)
+    }
+}
+
+test "a time that makes no sense is explained to the person only" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        assert say(f, "/r description:tea when:soon")?.is_empty()
+        assert f.reply().content.contains("I don't know the time `soon`")
+        assert f.reply().ephemeral
+    }
+}
+
+test "the confirmation pings nobody" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        say(f, "/r description:<@9> when:1m")?
+        assert f.sent()[0].body.contains("\"allowed_mentions\":{\"parse\":[],\"replied_user\":false}")
+    }
+}
+
+test "a message without a mention gets no answer" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        say(f, "hello")?
+        assert f.sent().is_empty()
+    }
+}
+
+/// A message that mentions the bot, whose ID is 1.
+fn mention(bot_author: bool) -> discord.Event {
+    discord.Event.from_json("MESSAGE_CREATE", std.bytes.of_str(
+        "{\"id\":\"9\",\"channel_id\":\"100\",\"author\":{\"id\":\"500\",\"username\":\"ada\",\"bot\":$bot_author},\"content\":\"<@1>\",\"mentions\":[{\"id\":\"1\",\"username\":\"me\"}]}",
+    ))
+}
+
+test "a mention gets an answer, unless a bot wrote it" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let memory = bot.Memory { reminders: bot.Reminders.open("")?, zone: time.TimeZone.utc() }
+        defer memory.reminders.close()
+        f.handle(mention(true)) { ctx, event => try bot.on_event(ctx, event, memory) }
+        assert f.sent().is_empty()
+        f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, memory) }
+        assert f.reply().content.contains("Try `/r`")
+    }
+}

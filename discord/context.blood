@@ -59,6 +59,9 @@ priv fn context_since(c: Client, event: Event, arrived: u64) -> Context from { c
 /// Everything a bot can ask of Discord besides answering, such as `ctx.api().ban_member(guild, user)?`.
 pub fn Context.api(ctx: Context) -> view discord.rest.Client from { ctx } { ctx.client.api }
 
+/// The bot's own user, such as to see whether a message mentions it.
+pub fn Context.bot_id(ctx: Context) -> UserId { bot_id_of(ctx.client.token) ?? UserId.new(0) }
+
 /// The command, click or form. Fails for other events.
 pub fn Context.interaction(ctx: Context) -> view Interaction from { ctx } fails { Error } {
     match ctx.event {

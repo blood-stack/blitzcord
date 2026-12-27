@@ -1,0 +1,131 @@
+namespace bot.reminders_tests
+
+/// 2026-12-27 12:00:00 UTC, which is 07:00 in `zone()`.
+const NOW: i64 = 1_798_372_800
+
+fn zone() -> time.TimeZone { time.TimeZone.fixed(-18_000, "EST") }
+
+fn wait(text: str) -> Option<i64> {
+    match bot.parse_when(text, NOW, zone()) { .Some(due) => .Some(due - NOW), .None => .None }
+}
+
+fn one(text: str, due: i64) -> bot.Reminder {
+    bot.Reminder { channel: discord.ChannelId.new(7), user: discord.UserId.new(500), text: text.clone(), due }
+}
+
+test "a duration counts from now" {
+    assert wait("15m") == .Some(900)
+    assert wait("12h") == .Some(43_200)
+    assert wait("2d") == .Some(172_800)
+    assert wait("1d2h") == .Some(93_600)
+    assert wait(" 1H30M ") == .Some(5400)
+}
+
+test "a clock time can be written in four ways" {
+    for text in ["17:30", "17.30", "1730"] { assert wait(text) == .Some(37_800) }
+    assert wait("17") == .Some(36_000)
+}
+
+test "a clock time that is over means tomorrow" {
+    assert wait("06:59") == .Some(86_340)
+    assert wait("07:00") == .Some(86_400)
+    assert wait("0") == .Some(61_200)
+}
+
+test "a clock time after a clock change is right on the new day" {
+    provide { std.sys.Host } {
+        let toronto = time.load_system("America/Toronto")?
+        // Saturday 2026-10-31 at 20:00. The clocks go back that night, so 12:00 is 17 hours away.
+        let evening: i64 = 1_793_491_200
+        assert bot.local_time(evening, toronto) == "2026-10-31 20:00"
+        assert bot.parse_when("12:00", evening, toronto) == .Some(evening + 61_200)
+    }
+}
+
+test "anything else is refused, and huge numbers don't trap" {
+    let bad = [
+        "", "soon", "24:00", "12:60", "5:5", "123", "17:30:00", "0m", "m", "2h1d", "1h1h", "-5m", "1.5h", "3651d",
+        "99999999999999999999d", "99999999999999999999", "१५m", "1h30",
+    ]
+    for text in bad { assert wait(text) is .None }
+}
+
+test "times are shown in the zone" { assert bot.local_time(NOW, zone()) == "2026-12-27 07:00" }
+
+test "reminders are there again after a restart" {
+    let both = [one("tea", 5), one("\"quotes\" & 🍵", 6)]
+    provide { std.sys.MemFs } {
+        {
+            let first = bot.Reminders.open("reminders.json")?
+            defer first.close()
+            for r in both { first.add(r)? }
+        }
+        let again = bot.Reminders.open("reminders.json")?
+        defer again.close()
+        assert again.waiting() == both
+    }
+}
+
+test "a damaged file is refused and left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("reminders.json", "[{\"channel\":")?
+        match (try bot.Reminders.open("reminders.json")) {
+            .Ok(r) => {
+                r.close()
+                assert false
+            },
+            .Err(e) => assert std.text.show(e).contains("damaged"),
+        }
+        assert std.sys.Fs.read_text("reminders.json")? == "[{\"channel\":"
+    }
+}
+
+test "only what is due is sent, once" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let r = bot.Reminders.open("")?
+        defer r.close()
+        r.add(one("now", NOW))?
+        r.add(one("later", NOW + 1))?
+        r.send_due(f.client().api(), NOW)
+        r.send_due(f.client().api(), NOW)
+        assert f.sent().len() == 1
+        assert f.sent()[0].route == "POST /channels/7/messages"
+        assert r.waiting() == [one("later", NOW + 1)]
+    }
+}
+
+test "a reminder pings its person and nobody else" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let r = bot.Reminders.open("")?
+        defer r.close()
+        r.add(one("hey @everyone <@9>", NOW))?
+        r.send_due(f.client().api(), NOW)
+        assert f.sent()[0].body.contains("<@500> ⏰ Reminder: hey @everyone <@9>")
+        assert f.sent()[0].body.contains("\"allowed_mentions\":{\"parse\":[],\"users\":[\"500\"],\"replied_user\":false}")
+    }
+}
+
+test "a reminder that wasn't sent is tried again, and given up after a day of refusals" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let r = bot.Reminders.open("")?
+        defer r.close()
+        let no = discord.rest.FakeReply.Status { status: 403, json: "{\"code\":50013,\"message\":\"Missing Permissions\"}" }
+        r.add(one("tea", NOW))?
+        f.api().reply("POST /channels/7/messages", no)
+        r.send_due(f.client().api(), NOW)
+        assert r.waiting().len() == 1
+        r.send_due(f.client().api(), NOW + 15)
+        assert r.waiting().is_empty()
+
+        r.add(one("tea", NOW))?
+        f.api().reply("POST /channels/7/messages", no)
+        r.send_due(f.client().api(), NOW + 86_400)
+        assert r.waiting().is_empty()
+    }
+}

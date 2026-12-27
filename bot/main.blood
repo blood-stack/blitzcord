@@ -1,0 +1,76 @@
+/// The bot. This is the file to edit.
+///
+/// To add a command: write a struct like `Remind`, add it to `Bot`, and answer it in `on_event`.
+/// `/ping` and `/p` are built in.
+namespace bot
+
+/// What the bot answers when someone mentions it.
+priv const HELLO: str = "👋 I'm here. Try `/r` to set a reminder, or `/ping`."
+/// Where waiting reminders are kept.
+priv const REMINDERS: str = "reminders.json"
+
+/// Set a reminder in this channel
+@derive(discord.SlashCommand)
+@discord.SlashCommand(alias: "r")
+struct Remind {
+    /// What to remind you about
+    @discord.SlashCommand(max_length: 1500)
+    description: str,
+    /// 12h, 15m, 2d, or a time like 17:30
+    when: str,
+    /// Who to remind (you, if you leave it out)
+    user: Option<discord.User>,
+}
+
+@derive(discord.Events)
+enum Bot { Remind(Remind), MessageCreate(discord.Message) }
+
+/// What the bot remembers while it runs.
+struct Memory { reminders: Reminders, zone: time.TimeZone }
+
+fn on_event(ctx: discord.Context, event: Bot, memory: Memory) needs { discord.Io, std.sys.Fs } fails { discord.Error } {
+    match event {
+        .Remind(c) => c.run(ctx, memory)?,
+        .MessageCreate(m) => if !m.author.bot && [u.id for u in m.mentions].contains(ctx.bot_id()) { ctx.reply(HELLO)? },
+    }
+}
+
+fn Remind.run(c: Remind, ctx: discord.Context, memory: Memory) needs { discord.Io, std.sys.Fs } fails { discord.Error } {
+    let .Some(due) = parse_when(c.when, unix_now(), memory.zone) else {
+        ctx.reply("I don't know the time `${c.when.replace("`", "")}`. Use `15m`, `12h`, `2d`, `1d2h` or a time like `17:30`.", ephemeral: true)?
+        return
+    }
+    let user = if c.user is .Some(u) { u.id } else { ctx.user()?.id }
+    memory.reminders.add(Reminder { channel: ctx.channel_id()?, user, text: c.description.clone(), due })?
+    let quiet = discord.MessageOptions {
+        content: "⏰ Reminder set for ${local_time(due, memory.zone)}: ${c.description}",
+        allowed_mentions: .Some(discord.AllowedMentions.none()),
+    }
+    ctx.reply(quiet)?
+}
+
+fn unix_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn open_memory(path: str) -> Memory needs { std.sys.Fs } fails { discord.Error } {
+    let name = blitzcord.saved_timezone()
+    let zone = time.load_system(name) catch { _ => fail .Config("This computer doesn't know the timezone $name in config.json") }
+    Memory { reminders: Reminders.open(path)?, zone }
+}
+
+pub fn main() -> u8 {
+    provide { discord.Live } {
+        // `run.sh try` and the like leave the real reminders alone.
+        let path = if std.sys.Env.arg(0) is .None { REMINDERS } else { "" }
+        match (try open_memory(path)) {
+            .Err(e) => discord.cli.exit_code(.Err(e)),
+            .Ok(memory) => {
+                defer memory.reminders.close()
+                blitzcord.start_with(
+                    discord.Options {},
+                    { api => memory.reminders.send_due(api, unix_now()) },
+                    { ctx, event => try on_event(ctx, event, memory) },
+                )
+            },
+        }
+    }
+}

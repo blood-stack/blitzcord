@@ -1,0 +1,164 @@
+/// Reminders that survive a restart.
+namespace bot
+
+/// A longer wait is most likely a typing error.
+priv const LONGEST_DAYS: i64 = 3650
+/// A reminder that Discord still refuses this long after it was due is given up.
+priv const GIVE_UP_AFTER: i64 = 86_400
+
+@derive(Eq, Show, std.Json)
+pub struct Reminder {
+    pub channel: discord.ChannelId,
+    /// Who is pinged.
+    pub user: discord.UserId,
+    pub text: str,
+    /// In seconds since 1970.
+    pub due: i64,
+}
+
+/// The waiting reminders, and the file that keeps them. End with [[Reminders.close]].
+pub struct Reminders { priv path: str, priv list: std.sync.Mutex<Vec<Reminder>> }
+
+/// Reads the file. Without one the list is empty, and with an empty `path` nothing is saved.
+pub fn Reminders.open(path: str) -> Reminders needs { std.sys.Fs } fails { discord.Error } {
+    let list: Vec<Reminder> = []
+    let saved = !path.is_empty() && (std.sys.Fs.exists(path) catch { _ => fail .Config("Can't read $path") })
+    if saved {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail .Config("Can't read $path") }
+        // Starting with an empty list instead would lose what is in the file at the next save.
+        list = std.json.decode(text) catch { _ => fail .Config("$path is damaged. Repair it, or move it away to start again") }
+    }
+    Reminders { path: path.clone(), list: std.sync.Mutex.new(list) }
+}
+
+pub fn Reminders.close(move r: Reminders) {
+    let Reminders { list, .. } = move r
+    let _ = std.sync.Mutex.into_inner(move list)
+}
+
+/// The waiting reminders, oldest first.
+pub fn Reminders.waiting(r: Reminders) -> Vec<Reminder> { r.list.with { mut l => l.clone() } }
+
+/// Adds a reminder. If this fails, it wasn't added.
+pub fn Reminders.add(r: Reminders, one: Reminder) needs { std.sys.Fs } fails { discord.Error } {
+    r.list.with { mut l =>
+        let next = l.clone()
+        next.push(one.clone())
+        save(r.path, next)?
+        l = next
+    }
+}
+
+priv fn Reminders.remove(r: Reminders, one: Reminder) needs { std.sys.Fs } fails { discord.Error } {
+    r.list.with { mut l =>
+        // Only the first, in case the same reminder was set twice.
+        let next: Vec<Reminder> = []
+        let found = false
+        for x in l { if !found && x == one { found = true } else { next.push(x.clone()) } }
+        l = next
+        save(r.path, l)?
+    }
+}
+
+priv fn save(path: str, list: Vec<Reminder>) needs { std.sys.Fs } fails { discord.Error } {
+    if path.is_empty() { return }
+    // Replaces the file in one step, and makes a new one readable by its owner only.
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(list))) catch { e => fail .Config("Can't save $path: ${e.kind}") }
+}
+
+/// Posts every reminder that is due. One is removed only after Discord took it, so a failed one is tried
+/// again at the next call. After a crash in between, it can come twice.
+pub fn Reminders.send_due(r: Reminders, api: discord.rest.Client, now: i64) needs { discord.Io, std.sys.Fs } {
+    for one in r.waiting() {
+        if one.due > now { continue }
+        let sent = try api.create_message(one.channel, message(one))
+        if sent is .Err(e) {
+            let refused = e is .Api(_)
+            std.sys.Stdio.eprintln("A reminder in channel ${one.channel} wasn't sent: $e")
+            if !refused || now - one.due < GIVE_UP_AFTER { continue }
+            std.sys.Stdio.eprintln("Gave up on it after a day.")
+        }
+        if (try r.remove(one)) is .Err(e) { std.sys.Stdio.eprintln("$e") }
+    }
+}
+
+/// Only the person is pinged, whatever the text says.
+priv fn message(r: Reminder) -> discord.MessageOptions {
+    discord.MessageOptions {
+        content: "<@${r.user}> ⏰ Reminder: ${r.text}",
+        allowed_mentions: .Some(discord.AllowedMentions { parse: [], users: [r.user], replied_user: false }),
+    }
+}
+
+/// When `text` is, in seconds since 1970: `15m`, `1d2h`, or the next time it is `17:30`, `17.30`, `1730` or
+/// `17`. `.None` if it's none of these.
+pub fn parse_when(text: str, now: i64, zone: time.TimeZone) -> Option<i64> {
+    let spec = text.trim().replace("D", "d").replace("H", "h").replace("M", "m")
+    if spec.ends_with("d") || spec.ends_with("h") || spec.ends_with("m") {
+        let wait = duration(spec) ?? return .None
+        return .Some(now + wait)
+    }
+    let (hour, minute) = clock(spec) ?? return .None
+    if hour > 23 || minute > 59 { return .None }
+    let local = now + zone.offset_at(now).offset_secs.to_i64()
+    let midnight = local - local % 86_400
+    let due = to_unix(midnight + hour * 3600 + minute * 60, zone)
+    .Some(if due > now { due } else { to_unix(midnight + 86_400 + hour * 3600 + minute * 60, zone) })
+}
+
+/// The seconds in `1d2h30m`, with each part at most once and in this order.
+priv fn duration(spec: str) -> Option<i64> {
+    let (total, digits, last) = (0i64, "", 0i64)
+    for i in 0..spec.len() {
+        let b = spec.byte(i)
+        if b >= '0' && b <= '9' {
+            digits.push(spec[i..i + 1])
+            continue
+        }
+        let unit = match b { 'd' => 86_400i64, 'h' => 3600, 'm' => 60, _ => return .None }
+        if last != 0 && unit >= last { return .None }
+        let n = number(digits, 6) ?? return .None
+        total += n * unit
+        last = unit
+        digits = ""
+    }
+    if total <= 0 || total > LONGEST_DAYS * 86_400 { .None } else { .Some(total) }
+}
+
+priv fn clock(spec: str) -> Option<(i64, i64)> {
+    let parts = spec.replace(".", ":").split(":")
+    if parts.len() == 2 {
+        if parts[1].len() != 2 { return .None }
+        return .Some((number(parts[0], 2) ?? return .None, number(parts[1], 2) ?? return .None))
+    }
+    if parts.len() != 1 { return .None }
+    let n = number(spec, 4) ?? return .None
+    match spec.len() { 4 => .Some((n / 100, n % 100)), 1 | 2 => .Some((n, 0)), _ => .None }
+}
+
+/// A number of 1 to `most` digits and nothing else.
+priv fn number(text: str, most: u64) -> Option<i64> {
+    if text.is_empty() || text.len() > most { return .None }
+    let n = 0i64
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// Takes the earlier one of a time that happens twice, and moves one that is skipped to after the gap.
+priv fn to_unix(local: i64, zone: time.TimeZone) -> i64 {
+    let info = match zone.resolve_local(local) {
+        .Unique(one) => one,
+        .Ambiguous { earlier, .. } => earlier,
+        .Gap { before, .. } => before,
+    }
+    local - info.offset_secs.to_i64()
+}
+
+/// `2026-12-27 17:30` in that zone.
+pub fn local_time(unix: i64, zone: time.TimeZone) -> str {
+    let shown = std.text.show(zone.date_time_at(std.time.Timestamp { ns: unix * 1_000_000_000 }))
+    shown.replace("T", " ")[0..16].clone()
+}

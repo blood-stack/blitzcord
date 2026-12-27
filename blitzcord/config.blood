@@ -62,6 +62,11 @@ pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { discord.Err
     parse_config(text)?
 }
 
+/// The time zone from the settings, or the usual one if there are none, as with `try`.
+pub fn saved_timezone() -> str needs { std.sys.Fs } {
+    match (try load_config(CONFIG)) { .Ok(c) => c.timezone, .Err(_) => ZONE.clone() }
+}
+
 /// `base` with what the settings say about the server and the status.
 pub fn Config.options(c: Config, base: discord.Options) -> discord.Options {
     let o = base.clone()
