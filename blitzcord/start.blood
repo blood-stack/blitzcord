@@ -1,0 +1,148 @@
+/// Starting a bot, and what its command line can do.
+namespace blitzcord
+
+/// Everything [[start]] uses. `discord.Live` has it all.
+pub bundle Io = { discord.Io, std.sys.Env, std.sys.Fs, std.sys.Signals }
+
+priv const USAGE: str = "usage: run.sh             run the bot until Ctrl+C
+       run.sh try /ping   use a command without Discord; `try` alone lists them
+       run.sh check       test the login, and change nothing
+       run.sh invite      print the link that adds the bot to a server"
+
+/// How often [[start_with]] calls `tick`.
+priv const TICK_MS: u64 = 15_000
+
+/// Runs a bot with the settings from `config.json`, and `/ping` built in:
+///
+/// ```blood
+/// pub fn main() -> u8 {
+///     provide { discord.Live } { blitzcord.start { ctx, event => try on_event(ctx, event) } }
+/// }
+/// ```
+///
+/// The result is the program's exit status.
+pub fn start<A: discord.Events, E: std.Show>(
+    options: discord.Options = discord.Options {},
+    on: (discord.Context, A) -> Result<(), E>,
+) -> u8 needs { Io } {
+    start_with(options, { _ => () }, on)
+}
+
+/// Like [[start]], and calls `tick` every 15 seconds while the bot runs, for work that no event starts.
+pub fn start_with<A: discord.Events, E: std.Show>(
+    options: discord.Options,
+    tick: discord.rest.Client -> (),
+    on: (discord.Context, A) -> Result<(), E>,
+) -> u8 needs { Io } {
+    let all = with_ping(options)
+    match std.sys.Env.arg(0) ?? "" {
+        "" => discord.cli.exit_code(try run(all, tick, on)),
+        "try" => discord.cli.try_out(all, words_after_first(), on),
+        "check" => discord.cli.exit_code(try check<A>(all)),
+        "invite" => discord.cli.exit_code(try invite()),
+        "-h" | "--help" => {
+            std.sys.Stdio.eprintln(USAGE)
+            0
+        },
+        other => {
+            std.sys.Stdio.eprintln("Unknown argument: $other\n$USAGE")
+            2
+        },
+    }
+}
+
+priv fn with_ping(options: discord.Options) -> discord.Options needs { std.sys.Clock } {
+    let o = options.clone()
+    if o.ping_since is .None { o.ping_since = .Some(std.sys.Clock.now()) }
+    o
+}
+
+priv fn words_after_first() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    while std.sys.Env.arg(1 + out.len()) is .Some(word) { out.push(word) }
+    out
+}
+
+priv fn run<A: discord.Events, E: std.Show>(
+    options: discord.Options,
+    tick: discord.rest.Client -> (),
+    on: (discord.Context, A) -> Result<(), E>,
+) needs { Io } fails { discord.Error } {
+    let config = load_config(CONFIG)?
+    let client = discord.Client.new(config.token, config.options(options))?
+    defer client.close()
+    run_until_stopped(client, TICK_MS, tick, on)?
+}
+
+priv fn check<A: discord.Events>(options: discord.Options) needs { Io } fails { discord.Error } {
+    let config = load_config(CONFIG)?
+    let client = discord.Client.new(config.token, config.options(options))?
+    defer client.close()
+    discord.cli.check<A>(client)?
+}
+
+priv fn invite() needs { Io } fails { discord.Error } {
+    let config = load_config(CONFIG)?
+    std.sys.Stdio.eprintln(invite_url(discord.bot_id_of(config.token)?, config.permissions))
+}
+
+/// The link that adds the bot to a server.
+pub fn invite_url(bot: discord.UserId, permissions: u64) -> str {
+    "https://discord.com/oauth2/authorize?client_id=$bot&permissions=$permissions&scope=bot%20applications.commands"
+}
+
+/// Runs the client until Ctrl+C, SIGTERM or [[discord.Client.stop]]. This thread waits for the signals, and
+/// others handle the events and call `tick`.
+pub fn run_until_stopped<A: discord.Events, E: std.Show>(
+    client: discord.Client,
+    every_ms: u64,
+    tick: discord.rest.Client -> (),
+    on: (discord.Context, A) -> Result<(), E>,
+) needs { discord.Io, std.sys.Signals } fails { discord.Error } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        e => fail .Config("can't listen for Ctrl+C: ${e.kind}"),
+    }
+    defer signals.close() ?? ()
+    // This is `client.run` with a loop on this thread. It can't be `fork { client.run(on) }`, because Blood lets
+    // `on` cross to another thread only once, and `client.run` does that already.
+    client.prepare<A>()?
+    discord.internal.warn_unreachable<A>(client)
+    let ended = std.sync.Atomic.new(false)
+    let turn = std.sync.Mutex.new(())
+    let result: Result<(), discord.Error> = scope {
+        let connection = fork {
+            defer ended.store(true, .Release)
+            client.connect()?
+        }
+        // Before the workers: Blood 0.0.23 loses track of `tick` after the loop that starts them.
+        let ticking = fork { tick_until(client, ended, every_ms, tick) }
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..std.num.max(client.options().concurrency, 1) {
+            crew.push_linear(move fork { discord.internal.work_alone(client, turn, on) })
+        }
+        while !ended.load(.Acquire) {
+            if (std.sys.Signals.wait(signals, .Some(200_000_000)) ?? .None) is .Some(_) { client.stop() }
+        }
+        ticking.join_ok()
+        std.Vec.drain_with(move crew) { move one => one.join_ok() }
+        connection.join()
+    }
+    std.sync.Mutex.into_inner(move turn)
+    match move result {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+/// Calls `tick` every so often, until the connection has ended.
+priv fn tick_until(client: discord.Client, ended: std.sync.Atomic<bool>, every_ms: u64, tick: discord.rest.Client -> ())
+    needs { std.sys.Clock } {
+    let next = std.sys.Clock.now() + every_ms * 1_000_000
+    while !ended.load(.Acquire) {
+        if std.sys.Clock.now() >= next {
+            tick(client.api())
+            next = std.sys.Clock.now() + every_ms * 1_000_000
+        }
+        std.sys.Clock.sleep(std.time.nanos(100_000_000))
+    }
+}

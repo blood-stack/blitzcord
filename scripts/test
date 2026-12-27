@@ -17,7 +17,7 @@ group model discord/model
 group gateway discord/gateway discord/store
 group rest discord/rest
 group bot discord/commands discord/*_tests.blood
-[ ! -d blitzcord ] || group blitzcord blitzcord bot
+group blitzcord blitzcord $([ ! -f bot/package.blood ] || echo bot)
 rc=0
 for p in "${pids[@]}"; do wait "$p" || rc=1; done
 exit $rc

@@ -1,0 +1,98 @@
+namespace blitzcord.start_tests
+
+/// Says hello
+@derive(discord.SlashCommand, Copy)
+struct Hello {}
+
+@derive(discord.Events, Copy)
+enum Bot { Hello(Hello) }
+
+fn on_event(ctx: discord.Context, _event: Bot) needs { discord.Io } fails { discord.Error } { ctx.reply("hello")? }
+
+/// What the bot's command line prints and returns for these arguments, in a folder with these settings.
+fn typed(args: Vec<str>, config: Option<str>) -> (u8, str) needs { discord.Io, std.sys.Signals } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for a in args { std.sys.Env.Test.push_arg(a) }
+        if config is .Some(text) { std.sys.write_text("config.json", text) ?? () }
+        let code = blitzcord.start { ctx, e: Bot => try on_event(ctx, e) }
+        (code, std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "try uses the bot's commands and ping without a config" {
+    provide { discord.Live } {
+        let own = typed(["try", "/hello"], .None)
+        assert own.0 == 0 && own.1.contains("hello")
+        let short = typed(["try", "/p"], .None)
+        assert short.0 == 0 && short.1.contains("🏓 up ")
+    }
+}
+
+test "a missing config ends the program and names the setup script" {
+    provide { discord.Live } {
+        let said = typed([], .None)
+        assert said.0 == 1
+        assert said.1.contains("Run scripts/setup.sh")
+    }
+}
+
+test "invite prints a link for this bot, and not the token" {
+    provide { discord.Live } {
+        let said = typed(["invite"], .Some(r#"{"token":"MQ.fake.token"}"#))
+        assert said.0 == 0
+        assert said.1 == "https://discord.com/oauth2/authorize?client_id=1&permissions=68608&scope=bot%20applications.commands\n"
+    }
+}
+
+test "an unknown argument shows how to use the program" {
+    provide { discord.Live } {
+        let said = typed(["dance"], .None)
+        assert said.0 == 2
+        assert said.1.contains("Unknown argument: dance") && said.1.contains("usage: run.sh")
+    }
+}
+
+/// SIGTERM arrives as soon as someone listens.
+layer Impatient: std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } {
+        let w = std.sys.Signals.open(signals)?
+        std.sys.Signals.Test.inject(.Term)
+        w
+    }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.try_recv(w)? }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        std.sys.Signals.wait(w, timeout_ns)?
+    }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
+}
+
+test "a stop signal ends the bot" {
+    provide { discord.Live } { provide { std.sys.Signals.Test } { provide { Impatient } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        blitzcord.run_until_stopped(f.client(), 15_000, { _ => () }, { ctx, e: Bot => try on_event(ctx, e) })?
+        assert f.client().is_stopping()
+    } } }
+}
+
+test "tick runs beside the bot until it stops" {
+    provide { discord.Live } { provide { std.sys.Signals.Test } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let ticks = std.sync.Atomic.new(0u64)
+        blitzcord.run_until_stopped(f.client(), 1, { _ =>
+            if ticks.fetch_add(1, .SeqCst) == 1 { f.client().stop() }
+        }, { ctx, e: Bot => try on_event(ctx, e) })?
+        assert ticks.load(.SeqCst) >= 2
+    } }
+}
+
+test "a client that is stopped before it connects ends" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        f.client().stop()
+        blitzcord.run_until_stopped(f.client(), 15_000, { _ => () }, { ctx, e: Bot => try on_event(ctx, e) })?
+    }
+}
