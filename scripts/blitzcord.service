@@ -1,0 +1,19 @@
+# mkdir -p ~/.config/systemd/user && cp scripts/blitzcord.service ~/.config/systemd/user/
+# Change both paths below if the repository is somewhere else, then:
+# systemctl --user enable --now blitzcord
+[Unit]
+Description=blitzcord Discord bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/coding/blood/blitzcord
+ExecStart=%h/coding/blood/blitzcord/scripts/run.sh
+Restart=on-failure
+# Discord allows about 1,000 logins a day, so a bot that keeps failing must wait.
+RestartSec=60
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

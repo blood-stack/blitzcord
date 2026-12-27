@@ -95,7 +95,7 @@ priv const PORTAL: str = "https://discord.com/developers/applications"
 /// What the bot's developer can do about an error, or nothing if that isn't known.
 priv fn hint(e: Error) -> str {
     match e {
-        .Unauthorized => "Copy the token again from the Bot page of $PORTAL, and set DISCORD_TOKEN to it. After \"Reset Token\", the old one doesn't work any more.",
+        .Unauthorized => "Copy the token again from the Bot page of $PORTAL, and give it to scripts/setup.sh. After \"Reset Token\", the old one doesn't work any more.",
         .IntentOff { intent, .. } => "Turn on the ${switch_of(intent)} on the Bot page of $PORTAL, under Privileged Gateway Intents.",
         .Closed { code, .. } => match code {
             4014 => "Turn on the intents that the bot uses on the Bot page of $PORTAL, under Privileged Gateway Intents, or leave them out of `intents`.",

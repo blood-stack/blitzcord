@@ -39,7 +39,7 @@ Outcome: edit `bot/main.blood`, run `scripts/setup.sh`, then `scripts/run.sh`.
 workspace.blood        toolchain "0.0.23"; members discord, blitzcord, bot; the three http grants from upstream
 package.lock           from `blood pkg lock`
 discord/               engine, copied from discord.blood v0.5.0, with LICENSE
-blitzcord/             package.blood, config.blood, ping.blood, start.blood, and a _tests file for each
+blitzcord/             package.blood, config.blood, start.blood, and a _tests file for each
 bot/                   package.blood, main.blood (the file Kevin edits), reminders.blood, and their _tests files
 scripts/               setup.sh, run.sh, check, blitzcord.service
 config.json            git-ignored, mode 600
@@ -137,14 +137,15 @@ with `blood show` or `blood map --sig`; the signatures above are the target, and
    JSON, bad `server_id`, defaults, server versus global registration, status.
    Done: `scripts/check blitzcord/config.blood 7`.
    Commit: `feat(config): load bot settings from config.json`
-4. **`ping`**: `blitzcord/ping.blood`. `Ping` has `alias: "p"`. It is the quick live check: is the
+4. **`ping`**: `discord/ping.blood`. `Ping` has `alias: "p"`. It is the quick live check: is the
    bot up, and how fast does it answer. It defers, times that round trip with `std.sys.Clock`, and replies
-   `🏓 up 2h 14m · 84 ms`, visible only to the person who asked. A wrapper, `WithPing<A>`, implements
-   `discord.Events` by hand: it tries the bot's own events first, then the built-in ping, so `start` can add it to
-   any bot. Tests: `/ping` and `/p` both answer, the bot's own commands still work, a bot's own `ping` wins with no
-   duplicate registration, and the bot's intents are unchanged.
-   Done: `scripts/check blitzcord/ping.blood 5`.
-   Commit: `feat(ping): build /ping and /p into every bot`
+   `🏓 up 2h 14m · 84 ms`, visible only to the person who asked. Changed while building: it is in the engine,
+   turned on by `Options.ping_since`. The planned wrapper `WithPing<A>` passed its tests on
+   one thread, but Blood refuses a closure that holds the bot's handler on the event threads, so it could not run.
+   Tests: `/ping` and `/p` both answer, also from a running client, the bot's own commands still work, and a
+   bot's own `ping` wins with no duplicate registration.
+   Done: `blood test discord/ping_tests.blood`.
+   Commits: `feat(ping): build /ping and /p into every bot`, `fix(ping): answer pings in the engine`
 5. **`start`**: `blitzcord/start.blood`. Tests: `try` works without a config, a missing config exits 1 and names
    `setup.sh`, the invite link has the right ID, scopes and permissions, an unknown argument prints usage, a stop
    signal ends the bot (`std.sys.Signals.Test`), and an optional `tick` function runs every 15 seconds beside the
@@ -173,6 +174,25 @@ with `blood show` or `blood map --sig`; the signatures above are the target, and
    - README: quick start, add-a-command walkthrough, the unaudited-TLS warning, credits, limits.
    Tests use `discord.Fake`. Done: `scripts/check bot/main.blood 6`.
    Commit: `feat(bot): add commands, setup and service`
+
+## Progress (2026-12-27)
+
+All seven cards are built and committed on `main`. Evidence, from this computer:
+
+- [x] `engine`: 536 upstream tests passed before any change.
+- [x] `alias`: 4 new tests. Clashing, badly named, subcommand and menu aliases do not compile.
+- [x] `config`: `PASS blitzcord/config.blood 9 tests`
+- [x] `ping`: 6 tests in `discord/ping_tests.blood`
+- [x] `start`: `PASS blitzcord/start.blood 7 tests`
+- [x] `reminders`: `PASS bot/reminders.blood 11 tests`
+- [x] `bot`: `PASS bot/main.blood 6 tests`
+- [x] `scripts/test`: every group passes, 579 tests.
+- [x] `run.sh check` with a made-up token reached Discord over Blood's TLS, and Discord refused the token.
+- [ ] Push. The privacy gate reports 11 matches in `discord/`, all from upstream: doc comments, type names and
+  made-up test values. Kevin decides whether to approve them.
+- [ ] Live test with a real test bot (Kevin).
+
+Not built as planned: a reminder that Discord refuses for a day is given up.
 
 ## Verification
 
