@@ -1,4 +1,4 @@
-/// Short names: `@discord.SlashCommand(alias: "r")` makes `/r` the same command as `/remind`.
+/// Short names: `alias: "r"` on a command makes `/r` the same command as `/remind`.
 namespace discord.alias_tests
 
 /// Sets a reminder
