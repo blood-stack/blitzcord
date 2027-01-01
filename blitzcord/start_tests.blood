@@ -52,6 +52,59 @@ test "invite preselects the configured server and keeps custom permissions" {
     }
 }
 
+/// What `run.sh voice` prints and returns, with these files in the folder and this transcriber.
+fn voiced(files: Vec<(str, str)>, transcribe: (str) -> Result<str, str>, dir: Option<str>) -> (u8, str)
+    needs { discord.Io, std.sys.Signals } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("voice")
+        if dir is .Some(where) { std.sys.Env.Test.push_arg(where) }
+        for file in files { std.sys.write_text(file.0.clone(), file.1.clone()) ?? () }
+        let code = blitzcord.start_with_voice(discord.Options {}, { _ => () }, { ctx, e: Bot => try on_event(ctx, e) }, transcribe)
+        (code, std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "the help lists voice mode" {
+    provide { discord.Live } {
+        let said = typed(["-h"], .None)
+        assert said.0 == 0
+        assert said.1.contains("run.sh voice DIR")
+    }
+}
+
+test "voice mode names a folder it cannot find" {
+    provide { discord.Live } {
+        let said = voiced([], { _ => .Ok("words") }, .Some("nope"))
+        assert said.0 == 1
+        assert said.1.contains("no such folder: nope")
+    }
+}
+
+test "voice mode prints every file in name order, and fails on an empty one" {
+    provide { discord.Live } {
+        let said = voiced([("b.ogg", "one"), ("a.ogg", "two"), ("notes.txt", "ignored")], { path =>
+            if path.contains("a.ogg") { .Ok("") } else { .Ok("the words") }
+        }, .None)
+        assert said.0 == 1
+        assert said.1.contains("b.ogg\t")
+        assert said.1.contains("the words")
+        assert said.1.contains("a.ogg\t")
+        assert !said.1.contains("notes.txt")
+        let first = std.text.find(said.1, "a.ogg\t") catch { _ => 9_999_999 }
+        let second = std.text.find(said.1, "b.ogg\t") catch { _ => 9_999_999 }
+        assert first < second
+    }
+}
+
+test "voice mode succeeds when every file has text" {
+    provide { discord.Live } {
+        let said = voiced([("one.ogg", "x")], { _ => .Ok(" hello there ") }, .None)
+        assert said.0 == 0
+        assert said.1.contains("one.ogg\t")
+        assert said.1.contains("hello there")
+    }
+}
+
 test "an unknown argument shows how to use the program" {
     provide { discord.Live } {
         let said = typed(["dance"], .None)

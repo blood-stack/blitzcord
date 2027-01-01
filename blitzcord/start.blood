@@ -7,7 +7,8 @@ pub bundle Io = { discord.Io, std.sys.Env, std.sys.Fs, std.sys.Signals }
 priv const USAGE: str = "usage: run.sh             run the bot until Ctrl+C
        run.sh try /ping   use a command without Discord; `try` alone lists them
        run.sh check       test the login, and change nothing
-       run.sh invite      print an offline invite link with the configured server preselected"
+       run.sh invite      print an offline invite link with the configured server preselected
+       run.sh voice DIR   transcribe every *.ogg in a folder, without Discord"
 
 /// How often [[start_with]] calls `tick`.
 priv const TICK_MS: u64 = 15_000
@@ -49,6 +50,57 @@ pub fn start_with<A: discord.Events, E: std.Show>(
             2
         },
     }
+}
+
+/// Like [[start_with]], and adds `run.sh voice DIR`: transcribes every `*.ogg` in `DIR` with
+/// `transcribe`, printing each file's name, the seconds it took and its text. It needs no
+/// `config.json` and no token.
+pub fn start_with_voice<A: discord.Events, E: std.Show>(
+    options: discord.Options,
+    tick: discord.rest.Client -> (),
+    on: (discord.Context, A) -> Result<(), E>,
+    transcribe: (str) -> Result<str, str>,
+) -> u8 needs { Io } {
+    if (std.sys.Env.arg(0) ?? "") == "voice" { return voice(transcribe) }
+    start_with(options, tick, on)
+}
+
+/// Transcribes every `*.ogg` in `DIR`, sorted by name, printing each one as `<file>\t<secs>s\t<text>`.
+/// Returns 0 only when every file gave text; a folder it cannot read is named and returns 1.
+priv fn voice(transcribe: (str) -> Result<str, str>) -> u8 needs { Io } {
+    let dir = std.sys.Env.arg(1) ?? "."
+    let listed = std.sys.Fs.list(dir) catch {
+        _ => {
+            std.sys.Stdio.eprintln("no such folder: $dir")
+            return 1
+        },
+    }
+    let files: Vec<str> = []
+    for entry in listed {
+        let regular = match entry.kind { .File => true, _ => false }
+        let name = entry.name
+        if regular && std.text.ends_with(name, ".ogg") { files.push(name.clone()) }
+    }
+    files.sort()
+    let all = true
+    for name in files {
+        let since = std.sys.Clock.now()
+        let heard = transcribe("$dir/$name")
+        let tenths = (std.sys.Clock.now() - since) / 100_000_000
+        let took = "${tenths / 10}.${tenths % 10}s"
+        match heard {
+            .Ok(text) => {
+                let said = text.trim()
+                std.sys.Stdio.eprintln("$name\t$took\t$said")
+                if said.is_empty() { all = false }
+            },
+            .Err(why) => {
+                std.sys.Stdio.eprintln("$name\t$took\tnothing to show: $why")
+                all = false
+            },
+        }
+    }
+    if all { 0 } else { 1 }
 }
 
 priv fn with_ping(options: discord.Options) -> discord.Options needs { std.sys.Clock } {

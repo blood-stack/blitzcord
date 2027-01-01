@@ -8,6 +8,7 @@ usage: scripts/run.sh             run the bot until Ctrl+C
        scripts/run.sh try /ping   use a command without Discord; `try` alone lists them
        scripts/run.sh check       test the login, and change nothing
        scripts/run.sh invite      print an offline invite link with the configured server preselected
+       scripts/run.sh voice DIR   transcribe every *.ogg in a folder, without Discord
 HELP
   exit 0
 fi
