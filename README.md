@@ -204,10 +204,10 @@ scripts/check FILE MIN    # one file
 - A short name counts as a command of its own toward Discord's limit of 100.
 - If the bot crashes right after it posts a reminder, that reminder can come twice.
 - The token crosses unaudited TLS; treat a real server token as expendable.
-- A voice note in a server channel arrives without its attachment unless the
-  Message Content intent is on in the Developer Portal, under Bot, Privileged
-  Gateway Intents. The bot prints a warning at startup while it is off, and
-  `/t` still reads old notes by link or ID.
+- A voice note arrives without its attachment unless the Message Content intent is
+  on in the Developer Portal, under Bot, Privileged Gateway Intents. The bot prints
+  a warning at startup while it is off. REST is gated too, so `/t` and `/transcribe`
+  find the message but see no voice note and answer "That message has no voice note."
 
 ## Credits
 
