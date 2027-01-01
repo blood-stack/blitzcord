@@ -1,6 +1,8 @@
 /// The bot. This is the file to edit.
 ///
 /// To add a command: write a struct like `Remind`, add it to `Bot`, and answer it in `on_event`.
+/// To add a cog: drop its folder under `cogs/`, add one `Dep` line to `package.blood`, one variant to
+/// `Bot`, and one arm to `on_event`.
 /// `/ping` and `/p` are built in.
 namespace bot
 
@@ -8,6 +10,10 @@ namespace bot
 priv const HELLO: str = "👋 I'm here. Try `/r` to set a reminder, or `/ping`."
 /// Where waiting reminders are kept.
 priv const REMINDERS: str = "reminders.json"
+/// Where voice notes are downloaded and transcripts kept, while a cog works on them.
+priv const VOICE_CACHE: str = "voice-cache"
+/// What `/cogs` says when `config.json` has none.
+priv const NO_COGS: str = "No cogs. Add \"cogs\": {\"transcribe\": {\"enabled\": true}} to config.json."
 
 /// Set a reminder in this channel
 @derive(discord.SlashCommand)
@@ -22,16 +28,39 @@ struct Remind {
     user: Option<discord.User>,
 }
 
+/// Say which cogs are on
+@derive(discord.SlashCommand)
+struct Cogs {}
+
 @derive(discord.Events)
-enum Bot { Remind(Remind), MessageCreate(discord.Message) }
+enum Bot { Remind(Remind), Transcribe(transcribe.Events), Cogs(Cogs), MessageCreate(discord.Message) }
 
 /// What the bot remembers while it runs.
-struct Memory { reminders: Reminders, zone: time.TimeZone }
+struct Memory {
+    reminders: Reminders,
+    zone: time.TimeZone,
+    /// Every cog in `config.json`, on or off, so `/cogs` can list them all.
+    cogs: Vec<blitzcord.CogEntry>,
+    /// The transcribe cog, when `config.json` has it and it is on.
+    transcribe: Option<transcribe.Cog>,
+    /// The voice notes waiting for the transcribe cog. It is a lock, so it sits beside the cog, which stays
+    /// plain data the bot can copy to another thread.
+    queue: transcribe.Queue,
+}
 
-fn on_event(ctx: discord.Context, event: Bot, memory: Memory) needs { discord.Io, std.sys.Fs } fails { discord.Error } {
+fn on_event(ctx: discord.Context, event: Bot, memory: Memory)
+    needs { discord.Io, std.sys.Fs, std.sys.Process } fails { discord.Error } {
     match event {
         .Remind(c) => c.run(ctx, memory)?,
-        .MessageCreate(m) => if !m.author.bot && [u.id for u in m.mentions].contains(ctx.bot_id()) { ctx.reply(HELLO)? },
+        .Transcribe(e) => if memory.transcribe is .Some(cog) { e.on(ctx, cog)? } else {
+            ctx.reply("The transcribe cog is off. Switch it on in config.json, then start the bot again.", ephemeral: true)?
+        },
+        .Cogs(c) => c.run(ctx, memory)?,
+        .MessageCreate(m) => {
+            // A voice note is put in line first, so one message can both be read and ask for an answer.
+            if memory.transcribe is .Some(cog) { cog.on_message(memory.queue, ctx, m) }
+            if !m.author.bot && [u.id for u in m.mentions].contains(ctx.bot_id()) { ctx.reply(HELLO)? }
+        },
     }
 }
 
@@ -49,28 +78,125 @@ fn Remind.run(c: Remind, ctx: discord.Context, memory: Memory) needs { discord.I
     ctx.reply(quiet)?
 }
 
+/// Answers `/cogs` with one line per cog in `config.json`: `transcribe on`, or `off` for a switched-off one.
+fn Cogs.run(_c: Cogs, ctx: discord.Context, memory: Memory) needs { discord.Io } fails { discord.Error } {
+    let text = ""
+    if memory.cogs.is_empty() {
+        text.push(NO_COGS.clone())
+    } else {
+        for entry in memory.cogs {
+            if !text.is_empty() { text.push("\n") }
+            let state = if entry.enabled { "on" } else { "off" }
+            text.push("${entry.name} $state")
+        }
+    }
+    ctx.reply(text, ephemeral: true)?
+}
+
 fn unix_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
-fn open_memory(path: str) -> Memory needs { std.sys.Fs } fails { discord.Error } {
+/// What the bot does every 15 seconds: sends the reminders that are due, and transcribes one voice note
+/// that waits. A voice note is read here, not on the event thread, because the download and `hex` take
+/// seconds and the REST client stays where it is.
+fn work(memory: Memory, api: discord.rest.Client) needs { discord.Io, std.sys.Fs, std.sys.Process } {
+    memory.reminders.send_due(api, unix_now())
+    match memory.transcribe {
+        .Some(cog) => cog.run_jobs(memory.queue, api),
+        .None => (),
+    }
+}
+
+fn open_memory(path: str) -> Memory needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
     let name = blitzcord.saved_timezone()
     let zone = time.load_system(name) catch { _ => fail .Config("This computer doesn't know the timezone $name in config.json") }
-    Memory { reminders: Reminders.open(path)?, zone }
+    let cogs = listed_cogs()
+    Memory {
+        reminders: Reminders.open(path)?,
+        zone,
+        transcribe: open_cog(cogs.clone(), VOICE_CACHE),
+        queue: transcribe.Queue.new(),
+        cogs,
+    }
+}
+
+/// The cogs `config.json` lists, on or off. Without a config file, as with `run.sh try`, there are none.
+fn listed_cogs() -> Vec<blitzcord.CogEntry> needs { std.sys.Fs } {
+    match (try blitzcord.load_config(blitzcord.CONFIG)) { .Ok(c) => c.cogs.clone(), .Err(_) => [] }
+}
+
+/// The transcribe cog, when `config.json` has it and it is on, in the folder `home`. Settings the file gets
+/// wrong are said once, and the cog stays off rather than failing the bot.
+fn open_cog(cogs: Vec<blitzcord.CogEntry>, home: str) -> Option<transcribe.Cog> needs { std.sys.Fs, std.sys.Stdio } {
+    for entry in cogs {
+        if entry.name != "transcribe" || !entry.enabled { continue }
+        match transcribe.Settings.parse(entry.settings.clone()) {
+            .Ok(settings) => return .Some(transcribe.Cog.open(settings, home.clone())),
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                return .None
+            },
+        }
+    }
+    .None
+}
+
+/// Frees what a memory holds: the reminder list, and the transcribe cog when one is on.
+fn close_memory(move memory: Memory) {
+    let Memory { reminders, queue, .. } = move memory
+    queue.close()
+    reminders.close()
+}
+
+/// `run.sh voice DIR`: every `*.ogg` in `DIR` through the transcribe cog's own transcriber, printing
+/// each file's name, the seconds it took and its text. Needs no `config.json` and no token.
+fn voice(cog: transcribe.Cog) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dir = std.sys.Env.arg(1) ?? "."
+    let files = match blitzcord.voice_files(dir.clone()) {
+        .Ok(files) => files,
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        },
+    }
+    let all = true
+    for name in files {
+        let since = std.sys.Clock.now()
+        let heard = match cog.transcribe_file(std.path.join(dir, name)) {
+            .Ok(heard) => Result<str, str>.Ok(heard.text),
+            .Err(why) => Result<str, str>.Err(why),
+        }
+        if !blitzcord.voice_said(name, since, heard) { all = false }
+    }
+    if all { 0 } else { 1 }
 }
 
 pub fn main() -> u8 {
-    provide { discord.Live } {
-        // `run.sh try` and the like leave the real reminders alone.
-        let path = if std.sys.Env.arg(0) is .None { REMINDERS } else { "" }
-        match (try open_memory(path)) {
-            .Err(e) => discord.cli.exit_code(.Err(e)),
-            .Ok(memory) => {
-                defer memory.reminders.close()
-                blitzcord.start_with(
-                    discord.Options {},
-                    { api => memory.reminders.send_due(api, unix_now()) },
-                    { ctx, event => try on_event(ctx, event, memory) },
-                )
-            },
+    provide { std.sys.Host } {
+        provide { discord.Live } {
+            if (std.sys.Env.arg(0) ?? "") == "voice" { voice(open_alone()) } else { run() }
         }
+    }
+}
+
+/// The transcribe cog on its own, with Hex's model and language, for `run.sh voice`: no `config.json`,
+/// no token, and the folder every voice note goes through.
+fn open_alone() -> transcribe.Cog needs { std.sys.Fs, std.sys.Stdio } {
+    transcribe.Cog.open(transcribe.Settings { forward_to: .None }, VOICE_CACHE)
+}
+
+/// Runs the bot with the settings from `config.json`, and what `config.json` says about each cog.
+fn run() -> u8 needs { discord.Io, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    // `run.sh try` and the like leave the real reminders alone.
+    let path = if std.sys.Env.arg(0) is .None { REMINDERS } else { "" }
+    match (try open_memory(path)) {
+        .Err(e) => discord.cli.exit_code(.Err(e)),
+        .Ok(memory) => {
+            defer close_memory(memory)
+            blitzcord.start_with(
+                discord.Options {},
+                { api => work(memory, api) },
+                { ctx, event => try on_event(ctx, event, memory) },
+            )
+        },
     }
 }

@@ -1,8 +1,8 @@
 # blitzcord
 
-**A Discord bot in pure [Blood](https://github.com/anomalyco/blood) that you change by editing one file, [`bot/main.blood`](bot/main.blood) — reminders, short command names and a built-in `/ping`.**
+**A Discord bot in pure [Blood](https://github.com/anomalyco/blood) that you change by editing one file, [`bot/main.blood`](bot/main.blood) — reminders, voice-note transcripts, short command names and a built-in `/ping`.**
 
-[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
+[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Cogs](#cogs) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
 
 > [!WARNING]
 > **Use a test bot.** Blood's TLS and cryptography are pre-alpha and nobody has audited them. The bot's
@@ -46,6 +46,8 @@ scripts/run.sh try "/r description:tea when:2h"
 | Command | Short | What it does |
 |---|---|---|
 | `/remind description when [user]` | `/r` | Posts a reminder in this channel. `when` is `15m`, `12h`, `2d`, `1d2h`, `17:30`, `17.30`, `1730` or `17`. |
+| `/t message` | `/transcribe` | Replies with the words in the voice note that `message` links to, or names by its ID in this channel. |
+| `/cogs` | | Lists each cog and whether it is on. |
 | `/ping` | `/p` | Quick live check: how long the bot has been up, and how fast it answers. Only you see it. |
 
 The bot also answers when someone mentions it. Reminders are kept in
@@ -80,6 +82,68 @@ Then `scripts/run.sh try "/d sides:20"`. Two commands with the same name or shor
 name don't compile. A command of your own called `ping` or `p` replaces the
 built-in one.
 
+## Cogs
+
+A cog is a feature folder under `cogs/`, switched on in `config.json`, in the way
+[Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) cogs are. The
+first one, `cogs/transcribe/`, replies with the words in a voice note, read by the
+local [`hex`](https://github.com/anomalyco/hex) CLI: no cloud service, no API key,
+no ffmpeg and no Python.
+
+```json
+"cogs": {
+  "transcribe": { "enabled": true, "model": "", "language": "", "channels": [], "forward_to": "" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `enabled` | On or off. A cog with no `cogs` entry is off. |
+| `model` | Optional. A model id from `hex model list`. Empty uses Hex's own choice. |
+| `language` | Optional. Empty uses the language Hex remembers. |
+| `channels` | Optional. Channel IDs to watch. Empty watches every channel the bot can read. |
+| `forward_to` | Optional. A channel ID where every transcript is posted as well. |
+| `max_bytes` | Optional. The largest voice note downloaded. 25000000 by default. |
+| `timeout_ms` | Optional. How long `hex` may take, in milliseconds. 120000 by default. |
+
+Cogs are built into the bot, not loaded at run time, so a change under `cogs` in
+`config.json` takes effect at the next start.
+
+A voice note is downloaded into `voice-cache/`, which Git ignores, and its audio is
+deleted once the transcript is posted. The transcript is kept, so the same note is
+never posted twice.
+
+Read a folder of voice notes without Discord:
+
+```sh
+scripts/run.sh voice DIR
+```
+
+It prints `<file>\t<secs>s\t<text>` for every `*.ogg` in `DIR`, sorted by name, and
+exits 0 only when every file gave text. It needs no token, and it needs `hex` on
+`PATH`.
+
+### Add a cog
+
+1. Put the folder under `cogs/`, with its own `package.blood`.
+2. Add one line to the `deps` in [`bot/package.blood`](bot/package.blood):
+
+```blood
+Dep { name: "counter", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+```
+
+3. Add one variant to `Bot` in [`bot/main.blood`](bot/main.blood):
+
+```blood
+enum Bot { Remind(Remind), Transcribe(transcribe.Events), Counter(counter.Events), Cogs(Cogs), MessageCreate(discord.Message) }
+```
+
+4. Answer it with one arm, and keep the state it reads in `Memory`:
+
+```blood
+.Counter(e) => e.on(ctx, memory.counter)?,
+```
+
 ## Settings
 
 `scripts/setup.sh` writes `config.json`, which only you can read and Git ignores.
@@ -99,8 +163,9 @@ To keep the bot running, follow the comments in
 
 | Folder | What is in it |
 |---|---|
-| `bot/` | The bot: commands and reminders |
+| `bot/` | The bot: commands, reminders and the cogs it loads |
 | `blitzcord/` | Settings, the command line, and the main loop |
+| `cogs/` | Feature folders, each one a cog |
 | `discord/` | The engine: gateway, REST, rate limits, commands |
 
 ```sh

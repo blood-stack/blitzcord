@@ -2,16 +2,75 @@ namespace bot.main_tests
 
 const EST: i32 = -18_000
 
-/// What the bot says to this, typed or written by the person with the ID 500, and what it then remembers.
-fn say(f: discord.Fake, text: str) -> Vec<bot.Reminder> needs { discord.Io, std.sys.Fs } fails { discord.Error } {
-    let memory = bot.Memory { reminders: bot.Reminders.open("")?, zone: time.TimeZone.fixed(EST, "EST") }
-    defer memory.reminders.close()
-    if text.starts_with("/") {
-        f.run(text) { ctx, event => try bot.on_event(ctx, event, memory) }?
-    } else {
-        f.handle(f.message(text)) { ctx, event => try bot.on_event(ctx, event, memory) }
+/// Readable and executable by its owner only: `0700`.
+const EXECUTABLE: u32 = 448
+
+/// What a `hex` that heard words prints.
+const SAYS_HELLO: str = r#"{"version":6,"status":"transcript","text":"hello there"}"#
+
+/// A stand-in for `hex` at `path`: it prints `reply` and exits with `code`, as `hex transcribe
+/// --json FILE` does. It ignores the arguments, so it answers for any file.
+fn stand_in(path: str, reply: str, code: u64) -> str needs { std.sys.Fs } fails { discord.Error } {
+    let script = "#!/bin/sh\nprintf '%s' '$reply'\nexit $code\n"
+    write_script(path.clone(), script) catch {
+        e => fail .Config("can't write $path: ${e.kind}"),
     }
-    memory.reminders.waiting()
+    path.clone()
+}
+
+/// Writes the program at `path`, readable and runnable by its owner only.
+fn write_script(path: str, script: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, EXECUTABLE) catch { e => return .Err(e) }
+    file.write_all(std.bytes.of_str(script)) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            return .Err(e)
+        },
+    }
+    try file.commit()
+}
+
+/// The transcribe cog as `config.json` lists it, on or off.
+fn listed(on: bool) -> Vec<blitzcord.CogEntry> {
+    [blitzcord.CogEntry { name: "transcribe", enabled: on, settings: "{}" }]
+}
+
+/// A memory that keeps its reminders in `path` (none when it is empty), lists `cogs`, and runs the
+/// transcribe cog with the program `hear` (`""` for `hex`) when the list has it on.
+fn memory(path: str, home: str, cogs: Vec<blitzcord.CogEntry>, hear: str) -> bot.Memory
+    needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+    let cog = match bot.open_cog(cogs.clone(), home.clone()) {
+        .Some(c) => {
+            c.hear = hear.clone()
+            Option<transcribe.Cog>.Some(c)
+        },
+        .None => Option<transcribe.Cog>.None,
+    }
+    bot.Memory {
+        reminders: bot.Reminders.open(path)?,
+        zone: time.TimeZone.fixed(EST, "EST"),
+        transcribe: cog,
+        queue: transcribe.Queue.new(),
+        cogs: cogs.clone(),
+    }
+}
+
+/// A memory with no cogs and no reminder file.
+fn bare() -> bot.Memory needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+    memory("".clone(), "".clone(), [], "".clone())?
+}
+
+/// What the bot says to this, typed or written by the person with the ID 500, and what it then remembers.
+fn say(f: discord.Fake, text: str) -> Vec<bot.Reminder>
+    needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    let mem = bare()?
+    defer bot.close_memory(mem)
+    if text.starts_with("/") {
+        f.run(text) { ctx, event => try bot.on_event(ctx, event, mem) }?
+    } else {
+        f.handle(f.message(text)) { ctx, event => try bot.on_event(ctx, event, mem) }
+    }
+    mem.reminders.waiting()
 }
 
 test "remind and r confirm and remember the same thing" {
@@ -76,11 +135,166 @@ test "a mention gets an answer, unless a bot wrote it" {
     provide { discord.Live } {
         let f = discord.Fake.new()?
         defer f.close()
-        let memory = bot.Memory { reminders: bot.Reminders.open("")?, zone: time.TimeZone.utc() }
-        defer memory.reminders.close()
-        f.handle(mention(true)) { ctx, event => try bot.on_event(ctx, event, memory) }
+        let mem = bare()?
+        defer bot.close_memory(mem)
+        f.handle(mention(true)) { ctx, event => try bot.on_event(ctx, event, mem) }
         assert f.sent().is_empty()
-        f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, memory) }
+        f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, mem) }
         assert f.reply().content.contains("Try `/r`")
+    }
+}
+
+// The transcribe cog, wired in.
+
+/// A voice note in channel 100, with one file the stub server answers for.
+const NOTE: str = r#"{"id":"123","channel_id":"100","guild_id":"200","author":{"id":"9"},"flags":8192,"attachments":[{"id":"10","filename":"voice-message.ogg","content_type":"audio/ogg","url":"https://cdn.test/cdn/voice.ogg"}]}"#
+
+/// That voice note, as the gateway sends it.
+fn voice_note() -> discord.Event {
+    discord.Event.from_json("MESSAGE_CREATE", std.bytes.of_str(NOTE))
+}
+
+/// Sends the stub server's file for the voice note.
+fn stub_cdn() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/cdn/voice.ogg", 200, "ogg bytes")
+}
+
+test "a voice note reaches the transcribe cog" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-voice", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let mem = memory("".clone(), dir.clone(), listed(true), "".clone())?
+                defer bot.close_memory(mem)
+                f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
+                assert mem.transcribe is .Some(cog) && mem.queue.waiting() == 1
+                assert f.sent().is_empty()
+                
+            }
+        })?
+    }
+}
+
+test "a voice note is left alone while the cog is off" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-voice-off", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let mem = memory("".clone(), dir.clone(), listed(false), "".clone())?
+                defer bot.close_memory(mem)
+                assert mem.transcribe is .None
+                f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
+                assert f.sent().is_empty()
+                assert !transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json")).has(10)
+            }
+        })?
+    }
+}
+
+test "the tick transcribes a waiting voice note" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-tick", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+                    let mem = memory("".clone(), dir.clone(), listed(true), said.clone())?
+                    defer bot.close_memory(mem)
+                    f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
+                    assert f.sent().is_empty()
+                    let ctx = f.context()
+                    bot.work(mem, ctx.api())
+                    assert f.reply().content == "🎙 hello there"
+                    let kept = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                    assert kept.has(10)
+                    
+                }
+            }
+        })?
+    }
+}
+
+/// What `run.sh voice DIR` prints and returns, with this cog and this folder.
+fn voiced(cog: transcribe.Cog, dir: str) -> (u8, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("voice")
+        std.sys.Env.Test.push_arg(dir)
+        let code = bot.voice(cog)
+        (code, std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+test "run.sh voice reads every ogg in name order, and exits 0 when all have text" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-voice-mode", { dir =>
+            std.sys.Fs.write(std.path.join(dir.clone(), "b.ogg"), std.bytes.of_str("one"))?
+            std.sys.Fs.write(std.path.join(dir.clone(), "a.ogg"), std.bytes.of_str("two"))?
+            std.sys.Fs.write(std.path.join(dir.clone(), "notes.txt"), std.bytes.of_str("ignored"))?
+            let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir.clone())
+            cog.hear = said.clone()
+            let (code, shown) = voiced(cog, dir.clone())
+            assert code == 0
+            assert shown.contains("a.ogg\t") && shown.contains("hello there")
+            assert shown.contains("b.ogg\t")
+            assert !shown.contains("notes.txt")
+            let first = std.text.find(shown, "a.ogg\t") catch { _ => 9_999_999 }
+            let second = std.text.find(shown, "b.ogg\t") catch { _ => 9_999_999 }
+            assert first < second
+        })?
+    }
+}
+
+test "run.sh voice names a folder it cannot find" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-voice-missing", { dir =>
+            let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir.clone())
+            cog.hear = said.clone()
+            let (code, shown) = voiced(cog, std.path.join(dir.clone(), "nope"))
+            assert code == 1
+            assert shown.contains("no such folder")
+        })?
+    }
+}
+
+test "cogs lists each cog as it is switched" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-cogs", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let cogs: Vec<blitzcord.CogEntry> = [
+                    blitzcord.CogEntry { name: "notes", enabled: false, settings: "{}" },
+                    blitzcord.CogEntry { name: "transcribe", enabled: true, settings: "{}" },
+                ]
+                let mem = memory("".clone(), dir.clone(), cogs, "".clone())?
+                defer bot.close_memory(mem)
+                f.run("/cogs") { ctx, event => try bot.on_event(ctx, event, mem) }?
+                assert f.reply().content.contains("transcribe on")
+                assert f.reply().content.contains("notes off")
+                
+            }
+        })?
+    }
+}
+
+test "a mention is answered while the transcribe cog is on" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-mention", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let mem = memory("".clone(), dir.clone(), listed(true), "".clone())?
+                defer bot.close_memory(mem)
+                f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, mem) }
+                assert f.reply().content.contains("Try `/r`")
+                
+            }
+        })?
     }
 }

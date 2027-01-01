@@ -69,12 +69,26 @@ pub fn start_with_voice<A: discord.Events, E: std.Show>(
 /// Returns 0 only when every file gave text; a folder it cannot read is named and returns 1.
 priv fn voice(transcribe: (str) -> Result<str, str>) -> u8 needs { Io } {
     let dir = std.sys.Env.arg(1) ?? "."
-    let listed = std.sys.Fs.list(dir) catch {
-        _ => {
-            std.sys.Stdio.eprintln("no such folder: $dir")
+    let files = match voice_files(dir.clone()) {
+        .Ok(files) => files,
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
             return 1
         },
     }
+    let all = true
+    for name in files {
+        let since = std.sys.Clock.now()
+        let heard = transcribe("$dir/$name")
+        if !voice_said(name.clone(), since, heard) { all = false }
+    }
+    if all { 0 } else { 1 }
+}
+
+/// The voice notes in `dir`, for `run.sh voice`: every regular `*.ogg` file, sorted by name. A folder it
+/// cannot read comes back as `no such folder: DIR`, which it prints.
+pub fn voice_files(dir: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let listed = std.sys.Fs.list(dir) catch { _ => return .Err("no such folder: $dir") }
     let files: Vec<str> = []
     for entry in listed {
         let regular = match entry.kind { .File => true, _ => false }
@@ -82,25 +96,27 @@ priv fn voice(transcribe: (str) -> Result<str, str>) -> u8 needs { Io } {
         if regular && std.text.ends_with(name, ".ogg") { files.push(name.clone()) }
     }
     files.sort()
-    let all = true
-    for name in files {
-        let since = std.sys.Clock.now()
-        let heard = transcribe("$dir/$name")
-        let tenths = (std.sys.Clock.now() - since) / 100_000_000
-        let took = "${tenths / 10}.${tenths % 10}s"
-        match heard {
-            .Ok(text) => {
-                let said = text.trim()
-                std.sys.Stdio.eprintln("$name\t$took\t$said")
-                if said.is_empty() { all = false }
-            },
-            .Err(why) => {
-                std.sys.Stdio.eprintln("$name\t$took\tnothing to show: $why")
-                all = false
-            },
-        }
+    .Ok(files)
+}
+
+/// Prints how one voice note came out, as `run.sh voice` does: `<name>\t<secs>s\t<text>`, or
+/// `<name>\t<secs>s\tnothing to show: why`, timed from `since` ([[std.sys.Clock.now]] before it was read).
+/// True when it gave text.
+pub fn voice_said(name: str, since: u64, heard: Result<str, str>) -> bool
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let tenths = (std.sys.Clock.now() - since) / 100_000_000
+    let took = "${tenths / 10}.${tenths % 10}s"
+    match heard {
+        .Ok(text) => {
+            let said = text.trim()
+            std.sys.Stdio.eprintln("$name\t$took\t$said")
+            !said.is_empty()
+        },
+        .Err(why) => {
+            std.sys.Stdio.eprintln("$name\t$took\tnothing to show: $why")
+            false
+        },
     }
-    if all { 0 } else { 1 }
 }
 
 priv fn with_ping(options: discord.Options) -> discord.Options needs { std.sys.Clock } {
