@@ -169,8 +169,20 @@ enum Bot { Remind(Remind), Transcribe(transcribe.Events), Counter(counter.Events
 | `timezone` | For times like `17:30`. Empty is `America/Toronto`. |
 | `permissions` | Optional. What the invite link asks for. The default, 68608, is View Channel, Send Messages and Read Message History. |
 
-To keep the bot running, follow the comments in
-[`scripts/blitzcord.service`](scripts/blitzcord.service).
+To keep the bot running, install the user unit with
+[`scripts/blitzcord.service`](scripts/blitzcord.service):
+
+```sh
+python3 ~/linux-config/dot_agents/skills/systemd-service/scripts/systemd-service.py \
+  install --name blitzcord --unit scripts/blitzcord.service
+systemctl --user status blitzcord     # active / running
+journalctl --user -u blitzcord -f     # the bot's lines
+```
+
+It restarts on a crash and on a clean exit, waits 60 seconds between starts so
+repeated crashes do not use up Discord's login budget, and never gives up
+(`StartLimitIntervalSec=0`). `Linger` keeps it running after logout. It restarts
+60 seconds after a crash, so give a restart check more than a minute.
 
 ## Layout and verify
 
@@ -192,6 +204,10 @@ scripts/check FILE MIN    # one file
 - A short name counts as a command of its own toward Discord's limit of 100.
 - If the bot crashes right after it posts a reminder, that reminder can come twice.
 - The token crosses unaudited TLS; treat a real server token as expendable.
+- A voice note in a server channel arrives without its attachment unless the
+  Message Content intent is on in the Developer Portal, under Bot, Privileged
+  Gateway Intents. The bot prints a warning at startup while it is off, and
+  `/t` still reads old notes by link or ID.
 
 ## Credits
 

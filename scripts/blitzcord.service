@@ -1,19 +1,28 @@
-# mkdir -p ~/.config/systemd/user && cp scripts/blitzcord.service ~/.config/systemd/user/
-# Change both paths below if the repository is somewhere else, then:
-# systemctl --user enable --now blitzcord
+# Install as a user unit:
+#   python3 ~/linux-config/dot_agents/skills/systemd-service/scripts/systemd-service.py \
+#     install --name blitzcord --unit scripts/blitzcord.service
+# or by hand:
+#   mkdir -p ~/.config/systemd/user && cp scripts/blitzcord.service ~/.config/systemd/user/
+#   systemctl --user enable --now blitzcord
+# Change both paths below if the repository is somewhere else.
 [Unit]
 Description=blitzcord Discord bot
 Wants=network-online.target
 After=network-online.target
+# A bot that keeps failing must not leave the unit failed: Discord allows about 1,000 logins a day.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=%h/coding/blood/blitzcord
 ExecStart=%h/coding/blood/blitzcord/scripts/run.sh
-# Cogs call tools installed per user, such as `hex` in ~/.local/bin.
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
-Restart=on-failure
-# Discord allows about 1,000 logins a day, so a bot that keeps failing must wait.
+# Cogs call tools installed per user, such as `hex` in ~/.local/bin, and the compiler lives in ~/.blood/bin.
+Environment=PATH=%h/.local/bin:%h/.blood/bin:/usr/local/bin:/usr/bin:/bin
+# The workspace pins Blood 0.0.25 while the installed default is newer, and `blood` refuses a workspace
+# pinned below the toolchain default without this.
+Environment=BLOOD_TOOLCHAIN=0.0.25
+# A crash and a clean exit both come back.
+Restart=always
 RestartSec=60
 TimeoutStopSec=30
 
