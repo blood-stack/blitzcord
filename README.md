@@ -123,6 +123,19 @@ It prints `<file>\t<secs>s\t<text>` for every `*.ogg` in `DIR`, sorted by name, 
 exits 0 only when every file gave text. It needs no token, and it needs `hex` on
 `PATH`.
 
+Fetch the real voice notes of a channel for that smoke test:
+
+```sh
+scripts/voice-fixtures CHANNEL_ID [--after MESSAGE_ID] [--limit N] [--dry-run]
+scripts/run.sh voice voice-cache/fixtures
+```
+
+It reads the token from `config.json`, saves each voice note as
+`voice-cache/fixtures/<message-id>.ogg`, skips files that already exist, and never
+prints the token. `--dry-run` lists what it would download. Exit codes: `2` usage,
+`3` missing or invalid token, `4` network or API error, `5` nothing found, `6`
+local I/O or a missing tool.
+
 ### Add a cog
 
 1. Put the folder under `cogs/`, with its own `package.blood`.

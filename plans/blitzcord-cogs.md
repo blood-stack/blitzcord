@@ -395,15 +395,28 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
 - [x] `cog-flow` (`6d6e817`, `PASS cogs/transcribe/events.blood 7 tests`). `fork` cannot take a job (`discord.rest.Client` has no `Clone`); jobs run from `tick`.
 - [x] `cog-wire` (`3077010`, `PASS bot/main.blood 13 tests`, after refactor `9aaf975`). Three Blood limits forced a different shape: a `fn` field is not `Portable` (hook became `Cog.hear: str`, `""` = `hex`); `Mutex<Waiting>` made `Cog` linear, so the queue moved out to `transcribe.Queue` beside it in `Memory`; a `fn` value cannot call capful functions, so `run.sh voice` is handled in `bot/main.blood`.
 - [ ] Get the message link from Kevin; run `voice-fixtures`.
-- [ ] Publish pass (`gh-publish` + `blood-publish`): About, topics, `scripts/social-preview.mjs`, `CHANGELOG.md` with `0.2.0`, one push.
-- [ ] Final: `blood check`, `blood lint blitzcord bot cogs`, `scripts/test` (six groups) exit 0; record counts here.
+- [x] Lint: `blood lint blitzcord bot cogs` exit 0, `ok: 0 lint findings` (`0c6f6e2`).
+- [x] Publish files (`swarm/publish`, merged at `863d327`): `CHANGELOG.md` 0.2.0 plus 0.1.0, three
+  manifests at 0.2.0 (`package.lock` keeps the pinned 0.1.0 dependency versions: bumping them fails
+  `blood check` with `locked name/version mismatch`), `scripts/social-preview.mjs`,
+  `assets/social-preview.png` 1280x640 237282 B.
+- [x] Live metadata: GitHub description plus 10 topics set with `gh repo edit`, read back with
+  `gh repo view --json description,repositoryTopics`.
+- [x] Fixtures: `scripts/voice-fixtures` (exit 0 help, 2 usage, 3 token, 4 API, 5 empty, 6 I/O),
+  shellcheck clean, mocked API runs prove dry-run writes nothing, rerun skips, token redacted.
+- [ ] Blink audit after the push, and Kevin uploading `assets/social-preview.png` as the GitHub
+  social preview (GitHub keeps the old default card until that manual step).
+- [x] Final: `blood check`, `blood lint blitzcord bot cogs`, six test groups exit 0 one at a time at
+  `863d327`: model 200, gateway 46, rest 88, bot 212, blitzcord 52, cogs 43, 641 tests.
+  The parallel `scripts/test` cap of 300 s per group still kills `bot` under a load average over 30.
 
 ## Verification
 
 1. Automated: each card's done-check, then `scripts/test` with all six groups passing.
 2. Offline: `scripts/run.sh try "/cogs"` prints `transcribe on`.
-3. Smoke on real notes (Kevin approves): `scripts/voice-fixtures <channel> <message>` then
-   `scripts/run.sh voice voice-cache/fixtures`; every line has text.
+3. Smoke on real notes (Kevin approves): `scripts/voice-fixtures <channel-id> [--after <message-id>]` then
+   `scripts/run.sh voice voice-cache/fixtures`; every line has text. Proven offline on two real
+   `.ogg` voice notes without Discord (62 s speech and `jfk.ogg`, exit 0, non-empty text).
 4. Live (Kevin, test server): post a voice note in a watched channel; the reply arrives within
    10 s; `/t <link>` on an old voice note works; a note in an unlisted channel is ignored.
 5. Privacy gate on the public repo passes before each push; nothing under `voice-cache/` is tracked.

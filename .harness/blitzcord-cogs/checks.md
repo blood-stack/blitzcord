@@ -20,4 +20,20 @@ after each merge, with `PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN=0.0.25 BLO
 | DC13 | `scripts/run.sh voice voice-cache/fixtures` | not run | unknown |
 | DC14 | live voice note in a watched channel | not run | unknown |
 
+## Round two (swarm `publish` + `voice-fixtures`, orchestrator reran every check)
+
+| DC | Command | Observed | Verdict |
+|---|---|---|---|
+| DC11 | `blood lint blitzcord bot cogs` | `ok: 0 lint findings`, exit 0 at `0c6f6e2` | met |
+| DC10 | six groups run one at a time at `863d327` | PASS model 200, gateway 46, rest 88, bot 212, blitzcord 52, cogs 43; 641 tests, exit 0 | met |
+| DC12 | files: `CHANGELOG.md` 0.2.0, three manifests at 0.2.0, `scripts/social-preview.mjs`, `assets/social-preview.png` 1280x640 237282 B | `blood check` ok, `blood lint` 0 findings after merge | partly met |
+| DC12 | live metadata | `gh repo view --json description,repositoryTopics` shows the new description and 10 topics | met |
+| DC12 | Blink audit | runs after the push, below | open |
+| DC13 | `scripts/run.sh voice /tmp/opencode/voice-notes` | worker, twice, exit 0, text for `bw-report-158864.ogg` (62 s real speech) and `jfk.ogg` | met offline |
+| DC13 | `scripts/voice-fixtures --help` / bare / `abc` / `shellcheck` | 0 / 2 / 2 / 0 | met |
+| DC14 | live note in a watched channel | not run, needs Kevin | unknown |
+
+The parallel `scripts/test` run at `0c6f6e2` failed only the `bot` group under load 36-42, the same
+300 s cap documented below; the group passes alone in 128 s and all six pass run one at a time.
+
 Pending evidence review by a fresh read-only subagent; its table is appended below.

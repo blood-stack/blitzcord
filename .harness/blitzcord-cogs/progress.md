@@ -16,5 +16,13 @@ Handoff: `docs/handoffs/blitzcord-cogs.md`. Session `ses_d2ddce215ffelG2wiGQCLPL
 
 ## Next action
 
-Read the lint worker report, rerun `blood lint blitzcord bot cogs`, commit the plan checklist,
-then run the publish pass.
+Blink audit after the push; Kevin sends a channel id for `scripts/voice-fixtures`, then a live
+voice note (DC14); Kevin uploads `assets/social-preview.png` at Settings → General → Social preview.
+
+- 16:55 Orchestrator: lint worker's uncommitted fix verified (`blood lint blitzcord bot cogs` → `ok: 0
+  lint findings`), committed at `0c6f6e2`.
+- 17:00-17:09 Swarm 2: `publish` and `voice-fixtures`, each in `.worktrees/<shard>`, merged one at a
+  time (`863d327`, `dab13e2`), both worktrees removed.
+- 17:05 Six groups one at a time at `863d327`: model 200, gateway 46, rest 88, bot 212, blitzcord 52,
+  cogs 43, exit 0. Parallel `scripts/test` still fails `bot` on its 300 s cap under load 42.
+- 17:12 DC13 proven offline: two real `.ogg` voice notes transcribed, exit 0.
