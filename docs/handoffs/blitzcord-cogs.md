@@ -38,16 +38,24 @@ Goal: add a Red-style cog slice to blitzcord, starting with voice-note transcrip
 - `Cog.hear: str` ("" = `hex`) replaced an `Option<fn..>` hook, which was not `Portable`.
 
 ## Current State
-- Branch `main`, 16 commits ahead of `origin/main`, not pushed. Tree clean except `plans/blitzcord-cogs.md` (checklist update, mine).
-- All nine cards committed; seven gates and `scripts/test` rerun green by the orchestrator at `3077010`.
-- Lint cleanup worker (ses_d2cd44b91ffe2yXI4KffGplMNE) in flight for DC11; publish (DC12) not started.
+- Branch `main`, 23 commits ahead of `origin/main`, pushed by the orchestrator in this session.
+- All nine cards committed. DC1-DC13 met; DC13 is proven offline on two real `.ogg` voice notes, its
+  live-channel fetch still needs a channel id from Kevin. DC14 needs one live voice note.
+- Two shards merged and removed: `swarm/publish` (`863d327`) and `swarm/voice-fixtures` (`dab13e2`).
+  Lint is `ok: 0 lint findings` (`0c6f6e2`). Six test groups pass one at a time (641 tests, exit 0).
 
 ## Evidence and Failed Attempts
 - DC1 — met — `blood check` → `ok: check` exit 0.
 - DC2—DC10 — met — each gate rerun on `main` after merge; PASS lines quoted in `plans/blitzcord-cogs.md` Checklist and `.harness/blitzcord-cogs/checks.md`.
-- DC11 — open — `blood lint blitzcord bot cogs` → exit 1, 72 advice + 10 warning (`silent_catch`, `unused_local`, `unmarked_copy`, `unused_needs`, `needless_clone`) — worker owns the fix.
-- DC12 — open — `blink --all --audit` → GitHub default card 1200x600, default description, no About/topics/CHANGELOG/assets.
-- DC13, DC14 — unknown — never run; DC13 needs the message link for `1588405433695998094`.
+- DC11 — met — `blood lint blitzcord bot cogs` → `ok: 0 lint findings`, exit 0 (`0c6f6e2`).
+- DC12 — met except the card upload — `CHANGELOG.md` 0.2.0, three manifests at 0.2.0, `package.lock`
+  unchanged on purpose (its `0.1.0` values are pinned dependency versions), `scripts/social-preview.mjs`,
+  `assets/social-preview.png` 1280x640 237282 B; `gh repo edit` set description and 10 topics, read back
+  with `gh repo view`. Blink audit runs after the push; GitHub's social preview is a manual upload.
+- DC13 — met offline — two real voice notes (`bw-report-158864.ogg` 62 s, `jfk.ogg`) print text with
+  `scripts/run.sh voice`, exit 0, twice. `scripts/voice-fixtures` is shellcheck clean and its mocked
+  runs prove dry-run writes nothing, a rerun skips, and the token is redacted.
+- DC14 — unknown — needs one live voice note in a watched channel.
 - Failure: `worker_violation ... values moved across threads must be Portable` — Attempts: 2 — Last evidence: `cog-wire` blocked report — Changed since: `hear` became `str`, queue moved to `transcribe.Queue` — Retry when: DC9 gate.
 - Failure: `scripts/test` killed a group at 300 s under load 30-37 — Attempts: 2 — Changed since: nothing — Retry when: load under 12; every group passes alone.
 
@@ -56,15 +64,21 @@ Goal: add a Red-style cog slice to blitzcord, starting with voice-note transcrip
 - `prompts/blitzcord-cogs.md`: worker prompt template.
 - `.harness/blitzcord-cogs/progress.md`, `checks.md`: state and evidence.
 - `cogs/transcribe/*.blood`: the cog, `hex`, download, store, events.
-- `README.md`: has the Cogs section; publish pass will touch it again.
+- `README.md`: Cogs section, `scripts/voice-fixtures` smoke steps and a Changelog link.
 
 ## Blockers
-- DC13 Unknown: the message link for `1588405433695998094` is not known; bots cannot list DMs, so its notes may need forwarding into a channel Blitz can read.
-- DC11 not a blocker: worker in flight.
+- DC13 live half: no channel id yet. The message link for `1588405433695998094` is still unknown and
+  bots cannot list DMs, so its notes may need forwarding into a channel Blitz can read.
+- The parallel `scripts/test` still kills `bot` on its 300 s group cap above load average 30; run the
+  six groups one at a time instead (641 tests, exit 0).
 
 ## Ordered Next Actions
-1. Owner: orchestrator — Action: read the lint worker report, rerun `blood lint blitzcord bot cogs`, then commit `plans/blitzcord-cogs.md` — Expected: exit 0 and a clean tree — Stop if: any gate regresses.
-2. Owner: orchestrator — Action: run the publish pass (`gh-publish` + `blood-publish`): `gh repo edit --description`, 8-12 topics, `scripts/social-preview.mjs` → `assets/social-preview.png` 1280x640 under 1 MB, `CHANGELOG.md` `0.2.0` plus version bump, Blink audit after — Expected: `gh repo view --json description,repositoryTopics,homepageUrl` shows them — Stop if: privacy gate finds a secret.
-3. Owner: orchestrator — Action: `git fetch && git rebase origin/main && git push` once green — Expected: `origin/main` at the same SHA — Stop if: rebase conflict.
-4. Owner: Kevin — Action: send the message link, then orchestrator runs `scripts/voice-fixtures CHANNEL [AFTER]` and `scripts/run.sh voice voice-cache/fixtures` — Expected: one non-empty line per file — Stop if: no voice notes found.
-5. Owner: Kevin — Action: upload `assets/social-preview.png` at Settings → General → Social preview → Edit → Upload, then post a voice note in a watched channel — Expected: reply within 10 s — Stop if: no reply in 30 s.
+1. Owner: orchestrator — Action: `blink https://github.com/blood-stack/blitzcord --all --audit` after the
+   push — Expected: the new description, topics and card source — Stop if: the card still serves the old default.
+2. Owner: Kevin — Action: send a channel id (or forward the notes of `1588405433695998094` into one Blitz
+   can read), then orchestrator runs `scripts/voice-fixtures <channel-id> [--limit N]` and
+   `scripts/run.sh voice voice-cache/fixtures` — Expected: one non-empty line per note — Stop if: nothing found.
+3. Owner: Kevin — Action: upload `assets/social-preview.png` at Settings → General → Social preview → Edit
+   → Upload, then post a voice note in a watched channel — Expected: the card shows at sharing size and a
+   reply arrives within 10 s — Stop if: no reply in 30 s.
+4. Owner: orchestrator — Action: leave `main` pushed and clean; no force-push, no history rewrite.
