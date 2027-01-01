@@ -92,9 +92,12 @@ no ffmpeg and no Python.
 
 ```json
 "cogs": {
-  "transcribe": { "enabled": true, "model": "", "language": "", "channels": [], "forward_to": "" }
+  "transcribe": { "enabled": true }
 }
 ```
+
+Every other field is optional; `forward_to` takes a channel ID as a string, so
+leave it out rather than writing `""`.
 
 | Field | Meaning |
 |---|---|
