@@ -2,7 +2,8 @@
 /**
  * Compose assets/social-preview.png: a typographic 1280 x 640 card for
  * blitzcord. The bot has no visible product surface, so this draws an original
- * card in the project's own colors instead of inventing a Discord screenshot.
+ * card around the brand mark in assets/logo.png and the palette in
+ * brand/palette.json instead of inventing a Discord screenshot.
  *
  * Usage:
  *   node scripts/social-preview.mjs                 # write assets/social-preview.png
@@ -79,18 +80,11 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
-const mark = `<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7280ff"/>
-      <stop offset="1" stop-color="#4854e8"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="url(#tile)"/>
-  <path d="M36 8 17 35h12l-3 21 21-29H35l1-19Z" fill="#f4f6ff"/>
-</svg>`;
+function markHtml(logoUri) {
+  return `<div class="mark" aria-hidden="true"><img src="${logoUri}" alt=""></div>`;
+}
 
-function cardHtml() {
+function cardHtml(logoUri) {
   const chips = [
     'voice-note transcripts',
     'local hex, no cloud',
@@ -109,8 +103,8 @@ function cardHtml() {
   html, body { margin: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden; }
   body {
     position: relative;
-    background: #090b14;
-    color: #f2f4ff;
+    background: #080203;
+    color: #fff6f7;
     font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
     padding: 56px 80px 46px;
   }
@@ -118,61 +112,62 @@ function cardHtml() {
     position: absolute;
     inset: 0;
     background:
-      radial-gradient(760px 520px at 88% 8%, rgba(89, 105, 245, 0.34), transparent 69%),
-      radial-gradient(620px 420px at 100% 100%, rgba(64, 224, 176, 0.13), transparent 72%);
+      radial-gradient(760px 520px at 88% 8%, rgba(254, 57, 87, 0.32), transparent 69%),
+      radial-gradient(620px 420px at 100% 100%, rgba(243, 139, 135, 0.14), transparent 72%);
   }
   .grid {
     position: absolute;
     inset: 0;
     background-image:
-      linear-gradient(rgba(150, 162, 255, 0.055) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(150, 162, 255, 0.055) 1px, transparent 1px);
+      linear-gradient(rgba(255, 120, 140, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 120, 140, 0.05) 1px, transparent 1px);
     background-size: 48px 48px;
     mask-image: linear-gradient(105deg, rgba(0, 0, 0, 0.7), transparent 76%);
   }
   .content { position: relative; height: 100%; display: flex; flex-direction: column; }
   .top { display: flex; align-items: center; gap: 18px; }
-  .mark { width: 56px; height: 56px; display: block; }
+  .mark { width: 64px; height: 64px; border-radius: 14px; overflow: hidden; background: #000000; outline: 1px solid rgba(255, 120, 140, 0.22); }
+  .mark img { width: 100%; height: 100%; display: block; object-fit: contain; }
   .kicker {
     font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
     font-size: 18px;
     letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: #b8c0ee;
+    color: #f6b8bb;
   }
   .version {
     margin-left: auto;
     font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
     font-size: 18px;
-    color: #74efc3;
-    border: 1px solid rgba(116, 239, 195, 0.42);
-    background: rgba(116, 239, 195, 0.07);
+    color: #f38b87;
+    border: 1px solid rgba(243, 139, 135, 0.4);
+    background: rgba(243, 139, 135, 0.09);
     border-radius: 999px;
     padding: 7px 14px;
   }
   .wordmark {
-    margin: 44px 0 0;
-    font-size: 178px;
+    margin: 36px 0 0;
+    font-size: 158px;
     line-height: 0.88;
     letter-spacing: -0.055em;
     font-weight: 800;
-    color: #f5f6ff;
+    color: #fff6f7;
   }
-  .wordmark .dot { color: #7d8aff; }
+  .wordmark .dot { color: #fe3957; }
   .pitch {
-    margin: 28px 0 0;
-    font-size: 47px;
+    margin: 24px 0 0;
+    font-size: 44px;
     line-height: 1.17;
     letter-spacing: -0.025em;
     font-weight: 600;
-    color: #dfe3ff;
+    color: #ffe2e5;
   }
-  .pitch strong { color: #8d99ff; font-weight: 700; }
+  .pitch strong { color: #ff8fa2; font-weight: 700; }
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px 14px;
-    margin-top: 32px;
+    gap: 11px 12px;
+    margin-top: 24px;
     max-width: 1080px;
   }
   .chip {
@@ -181,19 +176,19 @@ function cardHtml() {
     gap: 10px;
     white-space: nowrap;
     border-radius: 999px;
-    border: 1px solid rgba(145, 158, 255, 0.28);
-    background: rgba(22, 27, 52, 0.82);
+    border: 1px solid rgba(255, 120, 140, 0.26);
+    background: rgba(40, 8, 14, 0.82);
     padding: 9px 16px 9px 14px;
     font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
-    font-size: 20px;
-    color: #cfd5f8;
+    font-size: 19px;
+    color: #ffd9dc;
   }
   .chip::before {
     content: '';
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #74efc3;
+    background: #fe3957;
   }
   .footer {
     margin-top: auto;
@@ -201,10 +196,10 @@ function cardHtml() {
     align-items: center;
     justify-content: space-between;
     padding-top: 14px;
-    border-top: 1px solid rgba(145, 158, 255, 0.18);
+    border-top: 1px solid rgba(255, 120, 140, 0.2);
     font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
     font-size: 16px;
-    color: #8f99c8;
+    color: #d99a9c;
   }
 </style>
 </head>
@@ -213,7 +208,7 @@ function cardHtml() {
   <div class="grid"></div>
   <main class="content">
     <div class="top">
-      ${mark}
+      ${markHtml(logoUri)}
       <span class="kicker">Discord bot &middot; pure Blood</span>
       <span class="version">v1.0.0</span>
     </div>
@@ -252,6 +247,8 @@ async function readLayout(page) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const logo = await readFile(path.join(REPO, 'assets', 'logo.png'));
+  const logoUri = `data:image/png;base64,${logo.toString('base64')}`;
   const { chromium } = loadPlaywright();
   const browser = await chromium.launch({
     channel: 'chrome',
@@ -261,7 +258,7 @@ async function main() {
 
   try {
     const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1 });
-    await page.setContent(cardHtml(), { waitUntil: 'load' });
+    await page.setContent(cardHtml(logoUri), { waitUntil: 'load' });
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(150);
 

@@ -1,8 +1,10 @@
 # blitzcord
 
+<img src="assets/brand/banner-1280x320.png" alt="blitzcord: a red heart with a lightning bolt cut into it" width="1280">
+
 **A Discord bot in pure [Blood](https://github.com/anomalyco/blood) that you change by editing one file, [`bot/main.blood`](bot/main.blood). It ships with automatic voice-note transcription, plus reminders, short command names and a built-in `/ping`.**
 
-[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Cogs](#cogs) · [Changelog](CHANGELOG.md) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
+[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Cogs](#cogs) · [Brand](#brand) · [Changelog](CHANGELOG.md) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
 
 > [!WARNING]
 > **Use a test bot.** Blood's TLS and cryptography are pre-alpha and nobody has audited them. The bot's
@@ -187,6 +189,58 @@ repeated crashes do not use up Discord's login budget, and never gives up
 (`StartLimitIntervalSec=0`). `Linger` keeps it running after logout. It restarts
 60 seconds after a crash, so give a restart check more than a minute.
 
+## Brand
+
+One mark carries the whole identity: a glossy red heart with a lightning bolt cut
+into its lower tip, large eyes, blush and one fang. It is the anime-kawaii
+sticker, and the bolt keeps the bot's "blitz" claim readable at any size.
+
+<img src="assets/brand/wordmark-1200x400.png" alt="blitzcord wordmark: heart mark beside the lowercase wordmark" width="1200">
+
+The mark is drawn once, in [`assets/logo.png`](assets/logo.png). Every other asset
+is that same image on the palette below, so regenerating the set never invents a
+second mascot.
+
+| Token | Hex | Use |
+|---|---|---|
+| Canvas | `#000000` | mark backgrounds and the card |
+| Heart primary | `#fe3957` | the mark, the wordmark dot and every accent |
+| Heart mid | `#e91d3e` | the left lobe |
+| Heart deep | `#b9112a` | lower body and the bolt cut |
+| Heart shade | `#7a0414` | bolt underside |
+| Blush | `#f38b87` | cheek glow, version chip, labels |
+| Bright text | `#fff6f7` | wordmark on ink |
+| Pitch text | `#ffe2e5`, strong `#ff8fa2` | README pitch and the card headline |
+| Muted text | `#f6b8bb`, dim `#d99a9c` | kicker, footer |
+
+Fonts: **Inter ExtraBold (800)** at `-0.055em` for `blitzcord.`, **Inter 500–600**
+for prose, and **DejaVu Sans Mono** uppercase at `0.16em` for labels. Both are free
+and already installed with the system fonts the card renders against.
+
+The full guide, with sizes, safe areas and naming, is in
+[`docs/brand.md`](docs/brand.md). The tokens are measured from the mark and stored
+in [`brand/palette.json`](brand/palette.json).
+
+| Asset | Size | Where it goes |
+|---|---|---|
+| [`assets/brand/avatar-512.png`](assets/brand/avatar-512.png) | 512×512 | Discord bot avatar |
+| [`assets/brand/server-icon-512.png`](assets/brand/server-icon-512.png) | 512×512 | Discord server icon |
+| [`assets/brand/emoji-256.png`](assets/brand/emoji-256.png) | 256×256 | custom reaction emoji, transparent corners |
+| [`assets/brand/icon-48.png`](assets/brand/icon-48.png) | 48×48 | smallest mark that still reads |
+| [`assets/brand/banner-1280x320.png`](assets/brand/banner-1280x320.png) | 1280×320 | this README's top strip |
+| [`assets/brand/wordmark-1200x400.png`](assets/brand/wordmark-1200x400.png) | 1200×400 | lockup, presentations |
+| [`assets/social-preview.png`](assets/social-preview.png) | 1280×640 | GitHub repository card |
+
+Rebuild them after changing the mark or a hex:
+
+```sh
+PLAYWRIGHT_FROM=<package.json that resolves playwright> node scripts/brand.mjs
+PLAYWRIGHT_FROM=<package.json that resolves playwright> node scripts/social-preview.mjs
+```
+
+`scripts/brand.mjs --only avatar` rebuilds one asset. The scripts refuse any
+output at the wrong size or over 256 KB.
+
 ## Layout and verify
 
 | Folder | What is in it |
@@ -195,6 +249,9 @@ repeated crashes do not use up Discord's login budget, and never gives up
 | `blitzcord/` | Settings, the command line, and the main loop |
 | `cogs/` | Feature folders, each one a cog |
 | `discord/` | The engine: gateway, REST, rate limits, commands |
+| `assets/` | The heart mark, the social card and the generated brand set |
+| `brand/` | `palette.json`, the one source of hex truth |
+| `scripts/` | Setup, run, test, voice fixtures and the brand generators |
 
 ```sh
 scripts/test              # every test, no network and no token

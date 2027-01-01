@@ -1,0 +1,36 @@
+{
+  "name": "blitzcord",
+  "version": "1.0.0",
+  "updated": "2027-01-01",
+  "source": "assets/logo.png, sampled by pixel, not eyeballed",
+  "canvas": "#000000",
+  "heart": {
+    "primary": "#fe3957",
+    "mid": "#e91d3e",
+    "deep": "#b9112a",
+    "shade": "#7a0414",
+    "blood": "#73030f",
+    "blush": "#f38b87",
+    "white": "#ffffff",
+    "ink": "#100000"
+  },
+  "surface": {
+    "card": "#080203",
+    "line": "rgba(255, 120, 140, 0.22)",
+    "chip": "rgba(40, 8, 14, 0.82)",
+    "glow": "rgba(254, 57, 87, 0.32)",
+    "bloom": "rgba(243, 139, 135, 0.14)"
+  },
+  "text": {
+    "bright": "#fff6f7",
+    "pitch": "#ffe2e5",
+    "strong": "#ff8fa2",
+    "muted": "#f6b8bb",
+    "dim": "#d99a9c"
+  },
+  "type": {
+    "wordmark": "Inter ExtraBold (800), letter-spacing -0.055em",
+    "label": "DejaVu Sans Mono, uppercase, letter-spacing 0.16em",
+    "body": "Inter (400-600)"
+  }
+}
