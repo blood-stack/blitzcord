@@ -2,7 +2,7 @@
 
 **A Discord bot in pure [Blood](https://github.com/anomalyco/blood) that you change by editing one file, [`bot/main.blood`](bot/main.blood) — reminders, voice-note transcripts, short command names and a built-in `/ping`.**
 
-[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Cogs](#cogs) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
+[Quick start](#quick-start) · [Commands](#commands) · [Add a command](#add-a-command) · [Cogs](#cogs) · [Changelog](CHANGELOG.md) · [Developer Portal](https://discord.com/developers/applications) · [ISC license](LICENSE)
 
 > [!WARNING]
 > **Use a test bot.** Blood's TLS and cryptography are pre-alpha and nobody has audited them. The bot's
