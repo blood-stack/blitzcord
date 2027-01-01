@@ -1,0 +1,85 @@
+/// Tests for the CDN download: a signed address in, one local file out, nothing left behind.
+namespace transcribe.download_tests
+
+/// A fresh empty folder that the test removes on the way out.
+/// The download answers a status other than 200 as `Err`, so this names that answer.
+priv fn reason(r: Result<(), str>) -> str {
+    match r {
+        .Ok(_) => "it worked",
+        .Err(e) => e.clone(),
+    }
+}
+
+test "a 200 writes the file it downloaded" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("download", { dir =>
+            let to: str = std.path.join(dir, "note.ogg")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_get("/cdn/voice-message.ogg", 200, "voice bytes")
+                let done = transcribe.download("https://cdn.test/cdn/voice-message.ogg", to.clone(), 1_000)
+                assert done.is_ok()
+                assert http.ClientStubCtrl.request_count() == 1
+                assert std.sys.Fs.read_text(to)? == "voice bytes"
+            }
+        })?
+    }
+}
+
+test "the download is one GET with a 60 second ceiling" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("download", { dir =>
+            let to: str = std.path.join(dir, "note.ogg")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_get("/cdn/voice-message.ogg", 200, "voice bytes")
+                assert transcribe.download("https://cdn.test/cdn/voice-message.ogg", to.clone(), 1_000).is_ok()
+                let sent = http.ClientStubCtrl.requests()
+                assert sent.len() == 1
+                assert sent[0].method == .Get
+                assert sent[0].url == "https://cdn.test/cdn/voice-message.ogg"
+                assert sent[0].timeout.total_ms == 60_000
+            }
+        })?
+    }
+}
+
+test "a 404 is an error that names the status, and no file is written" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("download", { dir =>
+            let to: str = std.path.join(dir, "note.ogg")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_get("/cdn/expired.ogg", 404, "no such attachment")
+                let said = reason(transcribe.download("https://cdn.test/cdn/expired.ogg", to.clone(), 1_000))
+                assert said.contains("404")
+                assert !(std.sys.Fs.exists(to) catch { _ => false })
+            }
+        })?
+    }
+}
+
+test "a body over the limit is an error, and no file is written" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("download", { dir =>
+            let to: str = std.path.join(dir, "note.ogg")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_get("/cdn/long.ogg", 200, "0123456789")
+                let said = reason(transcribe.download("https://cdn.test/cdn/long.ogg", to.clone(), 5))
+                assert said.contains("limit")
+                assert !(std.sys.Fs.exists(to) catch { _ => false })
+            }
+        })?
+    }
+}
+
+test "a connection that breaks is an error, and no file is written" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("download", { dir =>
+            let to: str = std.path.join(dir, "note.ogg")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_error(.Get, .Exact { path: "/cdn/cut.ogg" }, http.RequestError.Transport { detail: "the connection closed" })
+                let said = reason(transcribe.download("https://cdn.test/cdn/cut.ogg", to.clone(), 1_000))
+                assert said.contains("the connection closed")
+                assert !(std.sys.Fs.exists(to) catch { _ => false })
+            }
+        })?
+    }
+}

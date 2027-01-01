@@ -1,0 +1,37 @@
+/// Downloads a voice note from its signed CDN address into a local file.
+namespace transcribe
+
+/// How long one download may take, in milliseconds.
+priv const DOWNLOAD_TIMEOUT_MS: u64 = 60_000
+
+/// Downloads `url` into the file `to`, taking only a 200 and a body of at most `max_bytes`.
+pub fn download(url: str, to: str, max_bytes: u64) -> Result<(), str> needs { http.Client, std.sys.Fs } {
+    let req: http.ClientRequest = http.ClientRequest.new(.Get, url)
+        .with_timeout(http.ClientTimeout {
+            total_ms: DOWNLOAD_TIMEOUT_MS, headers_ms: DOWNLOAD_TIMEOUT_MS, ..http.ClientTimeout.default(),
+        })
+        .with_max_response_bytes(max_bytes)
+    let resp: http.ClientResponse = http.Client.execute(req) catch { e => return .Err(not_reached(e)) }
+    if resp.status != 200u16 { return .Err("download answered ${resp.status}") }
+    if resp.body.len() > max_bytes { return .Err("download is ${resp.body.len()} bytes, over the $max_bytes limit") }
+    std.sys.Fs.write_atomic(to, resp.body.view_of()) catch { e => return .Err("can't write $to: ${e.kind}") }
+    .Ok(())
+}
+
+/// Why the address was not reached, in words: the size limit, or the transport's own reason.
+priv fn not_reached(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "the download took too long",
+            .InvalidUrl(_) => "the address is not a URL",
+            .Connect { detail } | .Dns { detail, .. } | .Tls { detail, .. } | .Transport { detail } | .BodyRead { detail } => {
+                detail.clone()
+            },
+            _ => "the request was refused before it was sent",
+        },
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { seen, max } => "a body of $seen bytes is over the $max limit",
+            _ => "the reply could not be read",
+        },
+    }
+}
