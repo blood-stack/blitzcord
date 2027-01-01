@@ -26,3 +26,10 @@ voice note (DC14); Kevin uploads `assets/social-preview.png` at Settings → Gen
 - 17:05 Six groups one at a time at `863d327`: model 200, gateway 46, rest 88, bot 212, blitzcord 52,
   cogs 43, exit 0. Parallel `scripts/test` still fails `bot` on its 300 s cap under load 42.
 - 17:12 DC13 proven offline: two real `.ogg` voice notes transcribed, exit 0.
+
+- 17:44 Bot under systemd (`blitzcord.service`, enabled, linger); Message Content intent on, `cogs`
+  block added to `config.json` (it was absent, so every command said the cog was off).
+- 17:46 `/t` on the hevin thread note stored a transcript and replied in Discord.
+- 17:49 Automatic path: a fresh note got `🎙 This is a test for hex?` in 9 s (DC14).
+- 17:49 `scripts/voice-fixtures` fetched 14 live notes; `run.sh voice voice-cache/fixtures` printed text
+  for all 14, exit 0 (DC13), including the old unknown `1588405433695998094`.

@@ -408,6 +408,13 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
   `og:title` the repo title; the image is still GitHub's default `1200x600 58153 bytes` and the
   auditor flags the title over Google's 60-character limit, which GitHub's own
   `GitHub - blood-stack/blitzcord: ...` prefix cannot avoid.
+- [x] DC13 live: `scripts/voice-fixtures 1587918452130316362` saved 14 voice notes from the hevin
+  thread into `voice-cache/fixtures`, then `scripts/run.sh voice voice-cache/fixtures` printed a
+  non-empty line for all 14, exit 0. The old unknown `1588405433695998094` was among them.
+- [x] DC14 live: a voice note at `22:48:59Z` got the reply `🎙 This is a test for hex?` at `22:49:08Z`,
+  referencing the note, so the automatic path answers in 9 s.
+- [x] Bot runs as `blitzcord.service` (user unit, `enabled`, `Linger=yes`); SIGKILL at 17:37:15 gave a
+  new PID at 17:38:15 with `NRestarts=1`.
 - [ ] Kevin uploading `assets/social-preview.png` at Settings → General → Social preview → Upload
   (no API exists for that setting), then rerun the Blink audit.
 - [x] Final: `blood check`, `blood lint blitzcord bot cogs`, six test groups exit 0 one at a time at

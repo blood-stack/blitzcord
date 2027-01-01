@@ -52,10 +52,12 @@ Goal: add a Red-style cog slice to blitzcord, starting with voice-note transcrip
   unchanged on purpose (its `0.1.0` values are pinned dependency versions), `scripts/social-preview.mjs`,
   `assets/social-preview.png` 1280x640 237282 B; `gh repo edit` set description and 10 topics, read back
   with `gh repo view`. Blink audit runs after the push; GitHub's social preview is a manual upload.
+- DC13 — met live — `scripts/voice-fixtures 1587918452130316362` saved 14 notes, `scripts/run.sh voice
+  voice-cache/fixtures` printed text for all 14, exit 0, including `1588405433695998094`.
 - DC13 — met offline — two real voice notes (`bw-report-158864.ogg` 62 s, `jfk.ogg`) print text with
   `scripts/run.sh voice`, exit 0, twice. `scripts/voice-fixtures` is shellcheck clean and its mocked
   runs prove dry-run writes nothing, a rerun skips, and the token is redacted.
-- DC14 — unknown — needs one live voice note in a watched channel.
+- DC14 — met — a note at `22:48:59Z` got `🎙 This is a test for hex?` at `22:49:08Z` (9 s), replying to it.
 - Failure: `worker_violation ... values moved across threads must be Portable` — Attempts: 2 — Last evidence: `cog-wire` blocked report — Changed since: `hear` became `str`, queue moved to `transcribe.Queue` — Retry when: DC9 gate.
 - Failure: `scripts/test` killed a group at 300 s under load 30-37 — Attempts: 2 — Changed since: nothing — Retry when: load under 12; every group passes alone.
 
@@ -67,8 +69,9 @@ Goal: add a Red-style cog slice to blitzcord, starting with voice-note transcrip
 - `README.md`: Cogs section, `scripts/voice-fixtures` smoke steps and a Changelog link.
 
 ## Blockers
-- DC13 live half: no channel id yet. The message link for `1588405433695998094` is still unknown and
-  bots cannot list DMs, so its notes may need forwarding into a channel Blitz can read.
+- None open in code. The only manual step left is the GitHub social-preview upload (no API).
+- The systemd unit has no health probe: a process that hangs without exiting keeps its PID and is not
+  restarted. A Discord-side probe would need a channel; a `/ping`-style check costs a login each run.
 - The parallel `scripts/test` still kills `bot` on its 300 s group cap above load average 30; run the
   six groups one at a time instead (641 tests, exit 0).
 

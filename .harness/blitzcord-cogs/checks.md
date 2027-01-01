@@ -18,8 +18,9 @@ after each merge, with `PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN=0.0.25 BLO
 | DC11 | `blood lint blitzcord bot cogs` | `ok: 0 lint findings`, exit 0 (at `0c6f6e2`) | met |
 | DC10b | `scripts/test` at `0c6f6e2` under load 45 | `FAIL cogs`; `blood test cogs` alone gives `passed=43` exit 0 | flake, rerun at low load |
 | DC12 | `blink https://github.com/blood-stack/blitzcord --all --audit` | GitHub default card, default description, no About/topics | open |
-| DC13 | `scripts/run.sh voice voice-cache/fixtures` | not run | unknown |
-| DC14 | live voice note in a watched channel | not run | unknown |
+| DC13 | `scripts/voice-fixtures 1587918452130316362` then `scripts/run.sh voice voice-cache/fixtures` | `saved 14 voice notes`; 14 non-empty lines, exit 0 | met |
+| DC14 | live voice note in the hevin thread | note `22:48:59Z`, reply `🎙 This is a test for hex?` at `22:49:08Z`, referencing it | met |
+| service | `systemctl --user show blitzcord`, one SIGKILL | active, enabled, `Linger=yes`, new PID 60 s after the kill, `NRestarts=1` | met |
 
 ## Round two (swarm `publish` + `voice-fixtures`, orchestrator reran every check)
 
@@ -32,7 +33,7 @@ after each merge, with `PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN=0.0.25 BLO
 | DC12 | `blink https://github.com/blood-stack/blitzcord --all --audit` at `22b39c9` | new description in `og:description`; image still GitHub's default `1200x600 58153 bytes` until the manual social-preview upload | open (one manual step) |
 | DC13 | `scripts/run.sh voice /tmp/opencode/voice-notes` | worker, twice, exit 0, text for `bw-report-158864.ogg` (62 s real speech) and `jfk.ogg` | met offline |
 | DC13 | `scripts/voice-fixtures --help` / bare / `abc` / `shellcheck` | 0 / 2 / 2 / 0 | met |
-| DC14 | live note in a watched channel | not run, needs Kevin | unknown |
+| DC14 | live note in the hevin thread | automatic reply in 9 s, see the row above | met |
 
 The parallel `scripts/test` run at `0c6f6e2` failed only the `bot` group under load 36-42, the same
 300 s cap documented below; the group passes alone in 128 s and all six pass run one at a time.
