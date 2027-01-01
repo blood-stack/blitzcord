@@ -1,0 +1,194 @@
+/// The protocol: the one request line the cog writes, and the one answer line the program prints.
+namespace jobs.program_tests
+
+/// Readable and executable by its owner only: `0700`.
+const EXECUTABLE: u32 = 448
+
+/// Writes the program at `path`, readable and runnable by its owner only.
+fn write_script(path: str, script: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, EXECUTABLE) catch { e => return .Err(e) }
+    file.write_all(std.bytes.of_str(script)) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            return .Err(e)
+        },
+    }
+    try file.commit()
+}
+
+/// A stand-in program at `dir`/`name` that runs `body`, with `<dir>` standing for that folder.
+fn stand_in(dir: str, name: str, body: str) -> Result<str, std.sys.IoError> needs { std.sys.Fs } {
+    let here = std.text.replace(body, "<dir>", dir)
+    let script = "#!/bin/sh\n${here}\n"
+    let path = std.path.join(dir, name)
+    write_script(path, script)?
+    .Ok(path)
+}
+
+/// Asks the program at `path` with no arguments and the bot's own environment.
+fn asked(path: str, request: jobs.Request, timeout_ms: u64) -> Result<jobs.Answer, str>
+    needs { std.sys.Process } {
+    jobs.ask(path, [], .None, request, timeout_ms)
+}
+
+/// The answer a program gave, for a test that expects one, or the bot's own failure saying why not.
+fn got(result: Result<jobs.Answer, str>) -> jobs.Answer fails { discord.Error } {
+    match result {
+        .Ok(reply) => reply.clone(),
+        .Err(why) => fail .Config(why.clone()),
+    }
+}
+
+/// The reason a request or program gave, or "" when there was none.
+fn why(result: Result<jobs.Answer, str>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(reason) => reason.clone(),
+    }
+}
+
+test "the request carries every field for each of the five actions" {
+    assert std.json.encode(jobs.Request { action: "list" })
+        == r#"{"version":1,"action":"list","id":"","url":"","mode":"","text":"","message":""}"#
+    assert std.json.encode(jobs.Request { action: "show", id: "run-7" })
+        == r#"{"version":1,"action":"show","id":"run-7","url":"","mode":"","text":"","message":""}"#
+    assert std.json.encode(jobs.Request { action: "deliver", id: "run-7" })
+        == r#"{"version":1,"action":"deliver","id":"run-7","url":"","mode":"","text":"","message":""}"#
+    assert std.json.encode(jobs.Request { action: "capture", url: "https://example.test/a", mode: "text" })
+        == r#"{"version":1,"action":"capture","id":"","url":"https://example.test/a","mode":"text","text":"","message":""}"#
+    assert std.json.encode(jobs.Request { action: "note", text: "look at https://example.test/a", message: "77" })
+        == r#"{"version":1,"action":"note","id":"","url":"","mode":"","text":"look at https://example.test/a","message":"77"}"#
+}
+
+test "the request is what the program reads on standard input" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "asked.sh", r#"IFS= read -r asked
+printf '%s' "$asked" > <dir>/asked.json
+printf '%s' '{"version":1,"status":"ok","text":"three runs"}'"#)?
+            let reply = got(asked(script, jobs.Request { action: "list" }, 60_000))?
+            let wrote = std.sys.Fs.read_text(std.path.join(dir, "asked.json"))?
+            assert wrote == r#"{"version":1,"action":"list","id":"","url":"","mode":"","text":"","message":""}"#
+            assert reply.text == "three runs"
+            assert reply.status is .Ok
+        })?
+    }
+}
+
+test "a refused answer keeps the text the program wrote" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' '{"version":1,"status":"refused","text":"no such run"}'"#)?
+            let reply = got(asked(script, jobs.Request { action: "show", id: "gone" }, 60_000))?
+            assert reply.status is .Refused
+            assert reply.text == "no such run"
+        })?
+    }
+}
+
+test "a failed answer keeps the text the program wrote" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' '{"version":1,"status":"failed","text":"the link was not there"}'"#)?
+            let reply = got(asked(script, jobs.Request { action: "capture", url: "https://example.test/a" }, 60_000))?
+            assert reply.status is .Failed
+            assert reply.text == "the link was not there"
+        })?
+    }
+}
+
+test "an answer with another version is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' '{"version":2,"status":"ok","text":"later"}'"#)?
+            assert why(asked(script, jobs.Request { action: "list" }, 60_000)) == jobs.NO_VERSION
+        })?
+    }
+}
+
+test "an answer with an unknown status is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' '{"version":1,"status":"done","text":"later"}'"#)?
+            assert why(asked(script, jobs.Request { action: "list" }, 60_000)) == jobs.NO_STATUS
+        })?
+    }
+}
+
+test "an answer that isn't JSON is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' 'I did the job'"#)?
+            assert why(asked(script, jobs.Request { action: "list" }, 60_000)) == jobs.NO_ANSWER
+            let empty = stand_in(dir, "quiet.sh", "exit 0")?
+            assert why(asked(empty, jobs.Request { action: "list" }, 60_000)) == jobs.NO_ANSWER
+        })?
+    }
+}
+
+test "a program that exits non-zero is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' '{"version":1,"status":"ok","text":"done"}'
+exit 3"#)?
+            let reason = why(asked(script, jobs.Request { action: "list" }, 60_000))
+            assert reason.contains("exit code 3")
+        })?
+    }
+}
+
+test "a program that overruns its time is refused, and never quoted" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "slow.sh", r#"printf '%s' '{"version":1,"status":"ok","text":"SECRET-OUTPUT"}'
+sleep 1"#)?
+            let reason = why(jobs.ask(script, [], .Some(["PATH=/usr/bin:/bin"]), jobs.Request { action: "list" }, 40))
+            assert reason.contains("did not finish within 40 ms")
+            assert !reason.contains("SECRET-OUTPUT")
+        })?
+    }
+}
+
+test "a program that prints more than 64 KiB is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let big = std.text.repeat("x", 70_000)
+            let script = stand_in(dir, "loud.sh", "printf '%s' '$big'")?
+            let reason = why(asked(script, jobs.Request { action: "list" }, 60_000))
+            assert reason.contains("printed more than")
+            assert !reason.contains("xxx")
+        })?
+    }
+}
+
+test "a program that isn't there is refused by name" {
+    provide { std.sys.Host } {
+        let reason = why(asked("/no/such/jobs-program", jobs.Request { action: "list" }, 60_000))
+        assert reason.contains("/no/such/jobs-program")
+        assert reason.contains("stopped")
+    }
+}
+
+test "standard error is discarded, and an answer still arrives" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' 'SECRET-ERROR' >&2
+printf '%s' '{"version":1,"status":"ok","text":"done"}'"#)?
+            let reply = got(asked(script, jobs.Request { action: "show", id: "run-3" }, 60_000))?
+            assert reply.status is .Ok
+            assert reply.text == "done"
+        })?
+    }
+}
+
+test "a token in the process environment never appears in a reason" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("program", { dir =>
+            let script = stand_in(dir, "said.sh", r#"printf '%s' 'SECRET-OUTPUT'
+exit 7"#)?
+            let reason = why(jobs.ask(script, [], .Some(["DISCORD_BOT_TOKEN=SECRET-TOKEN"]), jobs.Request { action: "list" }, 60_000))
+            assert !reason.contains("SECRET")
+            assert reason.contains("exit code 7")
+        })?
+    }
+}

@@ -1,0 +1,168 @@
+/// The `jobs` cog: who may ask, which messages make a request, and what the answer shows.
+namespace jobs
+
+/// How long a note may take, in milliseconds, whatever the settings say.
+pub const NOTE_TIMEOUT_MS: u64 = 5_000
+
+/// How many characters of an answer are shown.
+pub const LIMIT_CHARS: u64 = 1_900
+
+/// The one line a person sees when the program gave no answer.
+pub const DIDNT_ANSWER: str = "The jobs program didn't answer."
+
+/// What an empty answer shows instead of nothing.
+pub const DONE: str = "Done."
+
+/// Settings of the cog, from its object under `cogs.jobs` in `config.json`.
+@derive(std.Json)
+pub struct Settings {
+    /// The program to run. "" is an error: set `cogs.jobs.program`.
+    pub program: str = "",
+    /// What the program is given as its arguments.
+    pub args: Vec<str> = [],
+    /// Who may use the commands. [] = nobody.
+    pub owners: Vec<discord.UserId> = [],
+    /// The channels that make a request from a message. [] = none.
+    pub channels: Vec<discord.ChannelId> = [],
+    /// Whether `/job-deliver` may ask the program to send. `false` = no.
+    pub allow_send: bool = false,
+    /// How long the program may run, in milliseconds.
+    pub timeout_ms: u64 = 60_000,
+}
+
+/// What to write instead of a setting that has the wrong type.
+fn wrong(field: Option<str>, expected: str) -> str {
+    let key = if field is .Some(name) { "cogs.jobs.$name" } else { "cogs.jobs" }
+    "$key has the wrong type: expected $expected. Write \"\" for text, [] for a list, true or false for a switch, a number for a time"
+}
+
+/// What to write when `cogs.jobs.program` names no program.
+priv const NO_PROGRAM: str = "cogs.jobs.program is empty: set it to the name of the program to run"
+
+/// The settings from the cog's object, or the line that says which key to fix.
+///
+/// A wrong type is refused by name, because the object is hand-written in `config.json`. An empty
+/// program is refused too, because nothing could be asked. Blood failure types must be records, so the
+/// reason comes back as `Result`'s text.
+pub fn Settings.parse(json: str) -> Result<Settings, str> {
+    let settings: Settings = std.json.decode<Settings>(json) catch {
+        std.json.Bad { field, expected, .. } => return .Err(wrong(field, expected)),
+    }
+    if settings.program.is_empty() { return .Err(NO_PROGRAM) }
+    .Ok(settings)
+}
+
+/// The variable that holds the bot's token, which only the `deliver` action passes on.
+pub const TOKEN_VAR: str = "DISCORD_BOT_TOKEN"
+
+/// The cog: its settings, the bot's token for the one action that needs it, and the bot's own
+/// environment without that token. It knows nothing about jobs: the program named in the settings
+/// does. Everything here is plain data, so the bot may copy it to another thread.
+pub struct Cog {
+    /// What the settings say.
+    pub settings: Settings,
+    /// The bot's token, which only the `deliver` action passes on, in its environment. `.None` = no token.
+    pub token: Option<std.Redacted<str>>,
+    /// The bot's environment when the cog was opened, one `KEY=VALUE` per entry, without [[TOKEN_VAR]].
+    ///
+    /// It is read once, here, and kept as plain data: a command then never reads the machine's
+    /// environment while it answers, which a thread the bot copied the cog to could not do.
+    pub env: Vec<str>,
+}
+
+/// The cog from its settings and the bot's token. It starts nothing until a command or a note asks it.
+pub fn Cog.open(settings: Settings, token: Option<std.Redacted<str>>) -> Cog needs { std.sys.Env } {
+    Cog { settings: settings.clone(), token: token.clone(), env: without_token(std.sys.Env.vars()) }
+}
+
+/// The bot's environment with its token taken out, so no action but `deliver` can pass it on.
+fn without_token(vars: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, value) in vars {
+        if name == TOKEN_VAR { continue }
+        out.push("$name=$value")
+    }
+    out
+}
+
+/// The value of one variable in a kept environment, or `""` when it isn't there.
+fn value_of(env: Vec<str>, name: str) -> str {
+    let prefix = "$name="
+    for entry in env {
+        if entry.starts_with(prefix) { return entry[prefix.len()..].clone() }
+    }
+    ""
+}
+
+/// The bot's token as text, when there is one.
+pub fn Cog.token_text(cog: Cog) -> Option<str> {
+    match cog.token {
+        .Some(secret) => .Some(std.Redacted.expose(secret).to_owned()),
+        .None => .None,
+    }
+}
+
+/// The environment every action but `deliver` gives the program: what the bot has, without its token.
+pub fn inherited_env(cog: Cog) -> Vec<str> { cog.env.clone() }
+
+/// The environment of the deliver action: exactly `PATH`, `HOME`, `DISCORD_BOT_TOKEN`,
+/// `DISCORD_GUILD_ID` and `DISCORD_BOT_ID`, and nothing else.
+pub fn delivery_env(env: Vec<str>, token: Option<str>, guild: discord.GuildId, bot: discord.UserId) -> Vec<str> {
+    let path = value_of(env, "PATH")
+    let home = value_of(env, "HOME")
+    let secret = token ?? ""
+    let out: Vec<str> = []
+    out.push("PATH=$path")
+    out.push("HOME=$home")
+    out.push("DISCORD_BOT_TOKEN=$secret")
+    out.push("DISCORD_GUILD_ID=$guild")
+    out.push("DISCORD_BOT_ID=$bot")
+    out
+}
+
+/// The text a person sees for an answer: `""` shows [[DONE]], and anything longer than [[LIMIT_CHARS]]
+/// characters is cut on a character boundary and ends with "…".
+pub fn shown(text: str) -> str {
+    if text.is_empty() { return DONE.clone() }
+    if characters(text) <= LIMIT_CHARS { return text.clone() }
+    let out = std.text.with_capacity(LIMIT_CHARS)
+    let kept: u64 = 0
+    // One character is left for the "…", so the whole text stays within the limit.
+    for c: u32 in text.chars() {
+        if kept == LIMIT_CHARS - 1 { break }
+        std.text.push_scalar(mut out, c)
+        kept = kept + 1
+    }
+    out.push("…")
+    out
+}
+
+/// How many characters a text has, as people count them, not bytes.
+fn characters(text: str) -> u64 {
+    let n: u64 = 0
+    for c: u32 in text.chars() {
+        let _ = c
+        n = n + 1
+    }
+    n
+}
+
+/// Watches a message in a listed channel for a link, and asks the program to take a note of it. It
+/// never answers, also when the program fails: only [[DIDNT_ANSWER]] and the reason go to stderr.
+pub fn Cog.on_message(cog: Cog, _ctx: discord.Context, m: discord.Message)
+    needs { std.sys.Process, std.sys.Stdio } {
+    if m.author.bot { return }
+    if cog.settings.channels.is_empty() { return }
+    if !cog.settings.channels.contains(m.channel_id) { return }
+    if !m.content.contains("https://") { return }
+    let request = Request {
+        action: "note",
+        text: m.content.clone(),
+        message: "${m.id}",
+    }
+    let asked = ask(cog.settings.program, cog.settings.args, .Some(inherited_env(cog)), request, NOTE_TIMEOUT_MS)
+    match asked {
+        .Ok(_) => (),
+        .Err(why) => std.sys.Stdio.eprintln("$DIDNT_ANSWER $why"),
+    }
+}

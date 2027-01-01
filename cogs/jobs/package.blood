@@ -1,0 +1,10 @@
+/// `jobs`: the cog that checks who is asking, runs a program named in the settings, and shows its
+/// answer. The program and what it does are none of the cog's business.
+Package {
+    name: "jobs"
+    version: "1.0.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

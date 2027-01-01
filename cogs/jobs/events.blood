@@ -1,0 +1,153 @@
+/// The cog's commands: `/jobs`, `/job-show`, `/job-deliver` and `/job-capture`.
+namespace jobs
+
+/// What a command says to someone who isn't in `cogs.jobs.owners`.
+pub const NOT_OWNER: str = "You can't use the jobs commands."
+
+/// What `/job-deliver` says while `cogs.jobs.allow_send` is false.
+pub const SEND_OFF: str = "Sending is off. Set allow_send to true in cogs.jobs to use this."
+
+/// What `/job-deliver` says in direct messages, where there is no server to deliver from.
+pub const NOT_IN_SERVER: str = "Deliver only works in a server."
+
+/// What `/job-capture` says about a mode that is neither markdown nor text.
+pub const BAD_MODE: str = "Mode must be markdown or text."
+
+/// Say what the program knows
+@derive(Copy, discord.SlashCommand)
+@discord.SlashCommand(alias: "j")
+pub struct Jobs {}
+
+/// Show one run
+@derive(discord.SlashCommand)
+@discord.SlashCommand(name: "job-show", alias: "js")
+pub struct JobShow {
+    /// The run's id
+    pub id: str,
+}
+
+/// Send one run
+@derive(discord.SlashCommand)
+@discord.SlashCommand(name: "job-deliver", alias: "jd")
+pub struct JobDeliver {
+    /// The name of the run to send
+    pub run: str,
+}
+
+/// Capture a link
+@derive(discord.SlashCommand)
+@discord.SlashCommand(name: "job-capture", alias: "jc")
+pub struct JobCapture {
+    /// The link to capture
+    pub url: str,
+    /// markdown or text; leave it out for the program's own choice
+    pub mode: Option<str>,
+}
+
+/// The cog's commands. Commands only: a listener in here would take the messages the bot's own
+/// `MessageCreate` needs, and starve it.
+@derive(discord.Events)
+pub enum Events { Jobs(Jobs), JobShow(JobShow), JobDeliver(JobDeliver), JobCapture(JobCapture) }
+
+/// Checks who is asking, then asks the program and shows its answer, all of it only to the person.
+pub fn Events.on(e: Events, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    match e {
+        .Jobs(c) => c.run(ctx, cog)?,
+        .JobShow(c) => c.run(ctx, cog)?,
+        .JobDeliver(c) => c.run(ctx, cog)?,
+        .JobCapture(c) => c.run(ctx, cog)?,
+    }
+}
+
+/// Says what the program knows, once the person may ask.
+fn Jobs.run(_c: Jobs, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    if !may_ask(cog, ctx)? {
+        refuse(ctx, NOT_OWNER)?
+        return
+    }
+    let request = Request { action: "list" }
+    answer(ctx, cog, request, .Some(inherited_env(cog)), cog.settings.timeout_ms)?
+}
+
+/// Shows the one run that the person names.
+fn JobShow.run(c: JobShow, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    if !may_ask(cog, ctx)? {
+        refuse(ctx, NOT_OWNER)?
+        return
+    }
+    let request = Request { action: "show", id: c.id.clone() }
+    answer(ctx, cog, request, .Some(inherited_env(cog)), cog.settings.timeout_ms)?
+}
+
+/// Asks the program to send the run that the person names, when sending is allowed in a server.
+fn JobDeliver.run(c: JobDeliver, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    if !may_ask(cog, ctx)? {
+        refuse(ctx, NOT_OWNER)?
+        return
+    }
+    if !cog.settings.allow_send {
+        refuse(ctx, SEND_OFF)?
+        return
+    }
+    let guild = ctx.guild_id() catch {
+        _ => {
+            refuse(ctx, NOT_IN_SERVER)?
+            return
+        },
+    }
+    let env = delivery_env(inherited_env(cog), cog.token_text(), guild, ctx.bot_id())
+    let request = Request { action: "deliver", id: c.run.clone() }
+    answer(ctx, cog, request, .Some(env), cog.settings.timeout_ms)?
+}
+
+/// Asks the program to capture a link, in the mode that the person picked.
+fn JobCapture.run(c: JobCapture, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    if !may_ask(cog, ctx)? {
+        refuse(ctx, NOT_OWNER)?
+        return
+    }
+    let mode = c.mode.clone() ?? ""
+    if !mode.is_empty() && mode != "markdown" && mode != "text" {
+        refuse(ctx, BAD_MODE)?
+        return
+    }
+    let request = Request { action: "capture", url: c.url.clone(), mode: mode.clone() }
+    answer(ctx, cog, request, .Some(inherited_env(cog)), cog.settings.timeout_ms)?
+}
+
+/// True when the person who used the command is in `cogs.jobs.owners`.
+fn may_ask(cog: Cog, ctx: discord.Context) -> bool fails { discord.Error } {
+    let who = ctx.user()?.id
+    cog.settings.owners.contains(who)
+}
+
+/// Says one line that only the person sees.
+fn refuse(ctx: discord.Context, text: str) needs { discord.Io } fails { discord.Error } {
+    ctx.reply(text, discord.ReplyOptions { ephemeral: true })?
+}
+
+/// Defers an answer only the person sees, asks the program, and shows what it said or the one line for
+/// a program that didn't answer. The reason goes to stderr, and the program's text pings nobody.
+fn answer(ctx: discord.Context, cog: Cog, request: Request, env: Option<Vec<str>>, timeout_ms: u64)
+    needs { discord.Io, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    ctx.defer_reply(discord.ReplyOptions { ephemeral: true })?
+    let asked = ask(cog.settings.program, cog.settings.args, env, request, timeout_ms)
+    match asked {
+        .Ok(reply) => {
+            let quiet = discord.MessageOptions {
+                content: shown(reply.text),
+                allowed_mentions: .Some(discord.AllowedMentions.none()),
+            }
+            ctx.reply(quiet, discord.ReplyOptions { ephemeral: true })?
+        },
+        .Err(why) => {
+            std.sys.Stdio.eprintln("$DIDNT_ANSWER $why")
+            ctx.reply(DIDNT_ANSWER, discord.ReplyOptions { ephemeral: true })?
+        },
+    }
+}

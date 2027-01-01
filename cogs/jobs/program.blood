@@ -1,0 +1,151 @@
+/// The one JSON line the cog sends the program, and the one it reads back.
+namespace jobs
+
+/// The most bytes the program may print. Anything more is not an answer.
+pub const LIMIT_BYTES: u64 = 65_536
+
+/// The longest timeout the settings may ask for, so the nanoseconds never overflow.
+pub const MOST_TIMEOUT_MS: u64 = 1_000_000_000
+
+/// The request the cog sends: one line of JSON on the program's standard input. Every field is there
+/// every time, and one that an action doesn't use is "".
+@derive(std.Json)
+pub struct Request {
+    /// The protocol's version, which is always 1.
+    pub version: u64 = 1,
+    /// list, show, deliver, capture or note.
+    pub action: str = "",
+    /// The run that show or deliver names.
+    pub id: str = "",
+    /// The link that capture names.
+    pub url: str = "",
+    /// markdown or text, or "" when the action doesn't say.
+    pub mode: str = "",
+    /// The message text that note carries.
+    pub text: str = "",
+    /// The message id that note came from.
+    pub message: str = "",
+}
+
+/// What the program printed: whether it did the job, refused it or failed at it, and the text to show.
+pub struct Answer {
+    /// What the program said it did.
+    pub status: Status,
+    /// The text to show the person.
+    pub text: str,
+}
+
+/// The three things a program may say about what it did.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// It did the job.
+    Ok,
+    /// It would not do the job, and its text says why.
+    Refused,
+    /// It tried and couldn't, and its text says why.
+    Failed,
+}
+
+/// What the program prints: one line of JSON with its version, its status and its text.
+@derive(std.Json)
+pub struct Reply {
+    /// The protocol's version, which must be 1.
+    pub version: u64,
+    /// ok, refused or failed.
+    pub status: str = "",
+    /// What to show the person, which may be empty.
+    pub text: str = "",
+}
+
+/// What the reason line says when the program printed no answer that can be read.
+pub const NO_ANSWER: str = "the program printed no readable answer"
+
+/// What the reason line says when the program named a status that is not one of the three.
+pub const NO_STATUS: str = "the program answered an unknown status"
+
+/// What the reason line says when the program answered with another version.
+pub const NO_VERSION: str = "the program answered another version"
+
+/// Asks the program the request, and reads the one answer it prints.
+///
+/// The program starts directly, without a shell, so no argument is ever interpreted. Its standard
+/// error goes nowhere. It must exit zero, finish inside `timeout_ms` and print at most [[LIMIT_BYTES]]
+/// bytes. A reason names the program and what went wrong, and never quotes the program's output, its
+/// standard error, the request or the token.
+pub fn ask(program: str, args: Vec<str>, env: Option<Vec<str>>, request: Request, timeout_ms: u64)
+    -> Result<Answer, str> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.env = env.clone()
+    command.stderr = .Null
+    command.timeout_ns = std.num.min(timeout_ms, MOST_TIMEOUT_MS) * 1_000_000
+    let child = std.sys.spawn_stdin(command) catch {
+        std.sys.IoError { kind, .. } => return .Err(stopped_early(program, kind, timeout_ms)),
+    }
+    let asked = std.json.encode(request)
+    // A program that stops reading has already decided; its exit status says why.
+    let wrote: Result<(), std.sys.IoError> = try child.write_all(std.bytes.of_str(asked))
+    if wrote is .Err(problem) {
+        if !(problem.kind is std.sys.IoKind.BrokenPipe) {
+            child.abort()
+            return .Err(stopped_early(program, problem.kind, timeout_ms))
+        }
+    }
+    // The program reads standard input until its end, so the pipe must close before its output is
+    // awaited; otherwise a program that waits for more input waits forever.
+    child.close_stdin()
+    let printed = std.bytes.Bytes.with_capacity(4_096u64)
+    while true {
+        let got: Result<u64, std.sys.IoError> = try child.read_some(mut printed)
+        let read = match got {
+            .Ok(count) => count,
+            .Err(problem) => {
+                child.abort()
+                return .Err(stopped_early(program, problem.kind, timeout_ms))
+            },
+        }
+        if read == 0 { break }
+        if printed.len() > LIMIT_BYTES {
+            child.abort()
+            return .Err("$program printed more than $LIMIT_BYTES bytes")
+        }
+    }
+    let finished = child.close() catch {
+        std.sys.IoError { kind, .. } => return .Err(stopped_early(program, kind, timeout_ms)),
+    }
+    match finished.status {
+        .Code { code } => if code != 0 { return .Err("$program failed with exit code $code") },
+        .Signal { number } => return .Err("$program was killed by signal $number"),
+        .Unknown => return .Err("$program ended in a state this host cannot name"),
+    }
+    let text = printed.into_str() catch { std.Malformed { .. } => return .Err(NO_ANSWER) }
+    read_reply(text)
+}
+
+/// The answer that a reply holds, or the short reason it isn't one.
+fn read_reply(text: str) -> Result<Answer, str> {
+    let reply: Reply = std.json.decode<Reply>(text) catch {
+        std.json.Bad { .. } => return .Err(NO_ANSWER),
+    }
+    if reply.version != 1 { return .Err(NO_VERSION) }
+    let status = match status_named(reply.status) {
+        .Some(said) => said,
+        .None => return .Err(NO_STATUS),
+    }
+    .Ok(Answer { status: status, text: reply.text.clone() })
+}
+
+/// The status a reply names, or `.None` when it is none of the three.
+fn status_named(name: str) -> Option<Status> {
+    if name == "ok" { return .Some(Status.Ok) }
+    if name == "refused" { return .Some(Status.Refused) }
+    if name == "failed" { return .Some(Status.Failed) }
+    .None
+}
+
+/// Why the program gave no answer: it could not start, read, be read or finish in time. It names the
+/// program and what went wrong, and never what the program printed.
+fn stopped_early(program: str, kind: std.sys.IoKind, timeout_ms: u64) -> str {
+    if kind is .TimedOut { return "$program did not finish within $timeout_ms ms" }
+    "$program stopped: ${std.sys.IoKind.message(kind)}"
+}

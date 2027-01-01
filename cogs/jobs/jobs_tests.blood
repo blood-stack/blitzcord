@@ -1,0 +1,289 @@
+/// The settings, the text a person sees, and the messages the cog listens to.
+namespace jobs.jobs_tests
+
+/// Readable and executable by its owner only: `0700`.
+const EXECUTABLE: u32 = 448
+
+/// Writes the program at `path`, readable and runnable by its owner only.
+fn write_script(path: str, script: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, EXECUTABLE) catch { e => return .Err(e) }
+    file.write_all(std.bytes.of_str(script)) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            return .Err(e)
+        },
+    }
+    try file.commit()
+}
+
+/// A stand-in program at `dir`/`name` that runs `body`, with `<dir>` standing for that folder.
+fn stand_in(dir: str, name: str, body: str) -> Result<str, std.sys.IoError> needs { std.sys.Fs } {
+    let here = std.text.replace(body, "<dir>", dir)
+    let script = "#!/bin/sh\n${here}\n"
+    let path = std.path.join(dir, name)
+    write_script(path, script)?
+    .Ok(path)
+}
+
+/// Settings from the cog's object, or the bot's own failure when the object is wrong.
+fn settings(json: str) -> jobs.Settings fails { discord.Error } {
+    match jobs.Settings.parse(json) {
+        .Ok(s) => s,
+        .Err(why) => fail .Config(why),
+    }
+}
+
+/// What `Settings.parse` said about bad settings.
+fn refusal(json: str) -> str {
+    match jobs.Settings.parse(json) {
+        .Ok(_) => "",
+        .Err(why) => why.clone(),
+    }
+}
+
+/// The bot's message event, which the cog watches.
+@derive(discord.Events)
+priv enum Watched { MessageCreate(discord.Message) }
+
+/// Hands one message to the cog, as the bot does.
+fn watch(ctx: discord.Context, event: Watched, cog: jobs.Cog)
+    -> Result<(), discord.Error> needs { discord.Io, std.sys.Process, std.sys.Stdio } {
+    match event { .MessageCreate(m) => cog.on_message(ctx, m) }
+    .Ok(())
+}
+
+/// A message from a bot, with a link in it, as Discord sends it.
+const FROM_A_BOT: str = r#"{"id":"3001","channel_id":"100","guild_id":"200","author":{"id":"9","bot":true},"content":"look at https://example.test/a"}"#
+
+/// The request a note sends, as the protocol writes it: a fake's first message has the ID 9000.
+const NOTE_REQUEST: str = r#"{"version":1,"action":"note","id":"","url":"","mode":"","text":"look at https://example.test/a","message":"9000"}"#
+
+/// A cog that runs `program` and watches `channels`, opened from the test's settings.
+fn cog_of(json: str, program: str) -> jobs.Cog needs { std.sys.Env } fails { discord.Error } {
+    let cog = jobs.Cog.open(settings(json)?, .None)
+    cog.settings.program = program.clone()
+    cog
+}
+
+test "the settings fill in their defaults" {
+    let s = settings(r#"{"program":"runner"}"#)?
+    assert s.program == "runner"
+    assert s.args.len() == 0
+    assert s.owners.len() == 0
+    assert s.channels.len() == 0
+    assert !s.allow_send
+    assert s.timeout_ms == 60_000
+}
+
+test "a setting of the wrong type names the key to fix" {
+    let said = refusal(r#"{"program":"runner","owners":"500"}"#)
+    assert said.contains("cogs.jobs.owners")
+    assert said.contains("Write")
+    let more = refusal(r#"{"program":"runner","channels":[1],"allow_send":"yes"}"#)
+    assert more.contains("cogs.jobs.allow_send")
+    let again = refusal(r#"{"program":"runner","timeout_ms":"soon"}"#)
+    assert again.contains("cogs.jobs.timeout_ms")
+}
+
+test "an empty program names the key to set" {
+    let said = refusal("{}")
+    assert said.contains("cogs.jobs.program")
+}
+
+test "a long answer is cut to 1900 characters and ends with an ellipsis" {
+    let long = std.text.repeat("é", 2_000)
+    let shown = jobs.shown(long)
+    assert jobs.characters(shown) == jobs.LIMIT_CHARS
+    assert shown.ends_with("…")
+    assert !shown.contains("\u{FFFD}")
+    // Every character was kept whole: the cut is on a boundary, not inside a `é`.
+    assert shown.len() == 3_801
+}
+
+test "a short answer is shown as it is, in any script" {
+    let short = "Résumé of the runs ✨"
+    assert jobs.shown(short) == short
+}
+
+test "an empty answer shows Done" {
+    assert jobs.shown("") == jobs.DONE
+}
+
+test "the bot's environment is kept as plain data, and only deliver gets five values" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", "/test/bin:/test/sbin")
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "SECRET-BOT-TOKEN")
+        std.sys.Env.Test.set("JOBS_EXTRA", "kept")
+        let s = settings(r#"{"program":"runner"}"#)?
+        let cog = jobs.Cog.open(s, .Some(std.Redacted.new("SECRET-COG-TOKEN")))
+        let kept = jobs.inherited_env(cog)
+        assert kept.len() == 3
+        assert kept.contains("PATH=/test/bin:/test/sbin")
+        assert kept.contains("HOME=/home/test")
+        assert kept.contains("JOBS_EXTRA=kept")
+        for entry in kept.clone() { assert !entry.contains("SECRET") }
+        let delivered = jobs.delivery_env(kept, cog.token_text(), discord.GuildId.new(200), discord.UserId.new(1))
+        assert delivered.len() == 5
+        assert delivered[0] == "PATH=/test/bin:/test/sbin"
+        assert delivered[1] == "HOME=/home/test"
+        assert delivered[2] == "DISCORD_BOT_TOKEN=SECRET-COG-TOKEN"
+        assert delivered[3] == "DISCORD_GUILD_ID=200"
+        assert delivered[4] == "DISCORD_BOT_ID=1"
+    }
+}
+
+test "a note in a watched channel asks the program and is never answered" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                let script = stand_in(dir, "asked.sh", r#"IFS= read -r asked
+    printf '%s' "$asked" > <dir>/asked.json
+    printf '%s' '{"version":1,"status":"ok","text":"noted"}'"#)?
+                let cog = cog_of(r#"{"program":"runner","channels":["100"]}"#, script)?
+                let f = discord.Fake.new()?
+                defer f.close()
+                assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                let wrote = std.sys.Fs.read_text(std.path.join(dir, "asked.json"))?
+                assert wrote == NOTE_REQUEST
+                assert f.reply().content == ""
+            }
+        })?
+    }
+}
+
+test "a bot's message is ignored" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                let script = stand_in(dir, "asked.sh", "printf ran > <dir>/ran.txt")?
+                let cog = cog_of(r#"{"program":"runner","channels":["100"]}"#, script)?
+                let f = discord.Fake.new()?
+                defer f.close()
+                let event = discord.Event.from_json("MESSAGE_CREATE", std.bytes.of_str(FROM_A_BOT))
+                assert f.handle(event, { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                assert !(std.sys.Fs.exists(std.path.join(dir, "ran.txt")) catch { std.sys.IoError { .. } => false })
+            }
+        })?
+    }
+}
+
+test "a message in a channel that isn't listed is ignored" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                let script = stand_in(dir, "asked.sh", "printf ran > <dir>/ran.txt")?
+                let cog = cog_of(r#"{"program":"runner","channels":["500"]}"#, script)?
+                let f = discord.Fake.new()?
+                defer f.close()
+                assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                assert !(std.sys.Fs.exists(std.path.join(dir, "ran.txt")) catch { std.sys.IoError { .. } => false })
+            }
+        })?
+    }
+}
+
+test "a message without a link is ignored" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                let script = stand_in(dir, "asked.sh", "printf ran > <dir>/ran.txt")?
+                let cog = cog_of(r#"{"program":"runner","channels":["100"]}"#, script)?
+                let f = discord.Fake.new()?
+                defer f.close()
+                assert f.handle(f.message("just a note, no link"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                assert !(std.sys.Fs.exists(std.path.join(dir, "ran.txt")) catch { std.sys.IoError { .. } => false })
+            }
+        })?
+    }
+}
+
+test "no channel is watched when the list is empty" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                let script = stand_in(dir, "asked.sh", "printf ran > <dir>/ran.txt")?
+                let cog = cog_of(r#"{"program":"runner"}"#, script)?
+                let f = discord.Fake.new()?
+                defer f.close()
+                assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                assert !(std.sys.Fs.exists(std.path.join(dir, "ran.txt")) catch { std.sys.IoError { .. } => false })
+            }
+        })?
+    }
+}
+
+test "a note that the program didn't answer writes the reason to stderr" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                provide { std.sys.Stdio.Capture } {
+                    std.sys.Stdio.Capture.clear_stderr()
+                    let script = stand_in(dir, "asked.sh", r#"printf '%s' 'SECRET-OUTPUT'
+    printf '%s' 'SECRET-ERROR' >&2
+    exit 5"#)?
+                    let cog = cog_of(r#"{"program":"runner","channels":["100"]}"#, script)?
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                    let said = std.sys.Stdio.Capture.stderr_text()?
+                    assert said.contains(jobs.DIDNT_ANSWER)
+                    assert said.contains("exit code 5")
+                    assert !said.contains("SECRET")
+                    assert f.reply().content == ""
+                }
+            }
+        })?
+    }
+}
+
+test "a note is limited to five seconds, whatever the settings say" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                provide { std.sys.Stdio.Capture } {
+                    std.sys.Stdio.Capture.clear_stderr()
+                    let script = stand_in(dir, "slow.sh", r#"printf '%s' '{"version":1,"status":"ok","text":"noted"}'
+    sleep 6"#)?
+                    let cog = cog_of(r#"{"program":"runner","channels":["100"],"timeout_ms":60000}"#, script)?
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                    let said = std.sys.Stdio.Capture.stderr_text()?
+                    assert said.contains("did not finish within ${jobs.NOTE_TIMEOUT_MS} ms")
+                    assert f.reply().content == ""
+                }
+            }
+        })?
+    }
+}
+
+test "a note never carries the bot's token, but keeps the rest of its environment" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("jobs", { dir =>
+            provide { discord.Live } {
+                provide { std.sys.Env.Test } {
+                    provide { std.sys.Stdio.Capture } {
+                        std.sys.Env.Test.set("PATH", "/test/bin:/test/sbin")
+                        std.sys.Env.Test.set("HOME", dir)
+                        std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "SECRET-BOT-TOKEN")
+                        std.sys.Env.Test.set("JOBS_EXTRA", "kept")
+                        let script = stand_in(dir, "asked.sh", r#"IFS= read -r asked
+    printf '%s\n' "PATH=${PATH-}" "HOME=${HOME-}" "DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN-}" "JOBS_EXTRA=${JOBS_EXTRA-}" > <dir>/env.txt
+    printf '%s' '{"version":1,"status":"ok","text":"noted"}'"#)?
+                        let cog = jobs.Cog.open(settings(r#"{"program":"runner","channels":["100"]}"#)?, .Some(std.Redacted.new("SECRET-COG-TOKEN")))
+                        cog.settings.program = script.clone()
+                        let f = discord.Fake.new()?
+                        defer f.close()
+                        assert f.handle(f.message("look at https://example.test/a"), { ctx, e => watch(ctx, e, cog.clone()) }) is .Handled
+                        let env = std.sys.Fs.read_text(std.path.join(dir, "env.txt"))?
+                        assert env.contains("PATH=/test/bin:/test/sbin")
+                        assert env.contains("JOBS_EXTRA=kept")
+                        assert env.contains("DISCORD_BOT_TOKEN=\n")
+                        assert !env.contains("SECRET")
+                    }
+                }
+            }
+        })?
+    }
+}
