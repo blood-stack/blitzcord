@@ -39,3 +39,13 @@ The parallel `scripts/test` run at `0c6f6e2` failed only the `bot` group under l
 300 s cap documented below; the group passes alone in 128 s and all six pass run one at a time.
 
 Pending evidence review by a fresh read-only subagent; its table is appended below.
+
+## Release 1.0.0 (2027-01-01 17:52)
+
+| Check | Observed |
+|---|---|
+| `blood check` | `ok: check`, exit 0, with three manifests at 1.0.0 |
+| `blood lint blitzcord bot cogs` | `ok: 0 lint findings`, exit 0 |
+| groups | `PASS blitzcord 52`, `PASS cogs 43`, `PASS bot 212` run one at a time |
+| card | `node scripts/social-preview.mjs` → 1280x640, 243170 B, reads "It transcribes voice notes." and `v1.0.0` |
+| GitHub | description now leads with automatic voice-note transcription; 10 topics kept |

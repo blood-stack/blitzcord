@@ -33,3 +33,6 @@ voice note (DC14); Kevin uploads `assets/social-preview.png` at Settings → Gen
 - 17:49 Automatic path: a fresh note got `🎙 This is a test for hex?` in 9 s (DC14).
 - 17:49 `scripts/voice-fixtures` fetched 14 live notes; `run.sh voice voice-cache/fixtures` printed text
   for all 14, exit 0 (DC13), including the old unknown `1588405433695998094`.
+
+- 17:52 Released 1.0.0: manifests, CHANGELOG entry leading with automatic voice-note transcription,
+  README pitch, card copy and GitHub description. `blood check`, lint and three groups green.

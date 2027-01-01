@@ -415,6 +415,10 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
   referencing the note, so the automatic path answers in 9 s.
 - [x] Bot runs as `blitzcord.service` (user unit, `enabled`, `Linger=yes`); SIGKILL at 17:37:15 gave a
   new PID at 17:38:15 with `NRestarts=1`.
+- [x] 1.0.0 release: three manifests at 1.0.0, `CHANGELOG.md` 1.0.0 leading with automatic voice-note
+  transcription, README pitch and card copy reworded around it, `assets/social-preview.png` regenerated
+  (1280x640, 243170 B), GitHub description set to say it ships with transcription. `blood check` ok,
+  `blood lint` 0 findings, groups blitzcord 52, cogs 43, bot 212 pass.
 - [ ] Kevin uploading `assets/social-preview.png` at Settings → General → Social preview → Upload
   (no API exists for that setting), then rerun the Blink audit.
 - [x] Final: `blood check`, `blood lint blitzcord bot cogs`, six test groups exit 0 one at a time at

@@ -92,10 +92,10 @@ const mark = `<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
 
 function cardHtml() {
   const chips = [
-    'short slash commands',
-    'persistent reminders',
     'voice-note transcripts',
     'local hex, no cloud',
+    'short slash commands',
+    'persistent reminders',
     'cogs in config.json',
   ];
 
@@ -215,10 +215,10 @@ function cardHtml() {
     <div class="top">
       ${mark}
       <span class="kicker">Discord bot &middot; pure Blood</span>
-      <span class="version">v0.2.0</span>
+      <span class="version">v1.0.0</span>
     </div>
     <h1 class="wordmark">blitzcord<span class="dot">.</span></h1>
-    <p class="pitch">A Discord bot in pure Blood.<br><strong>Edit one file.</strong></p>
+    <p class="pitch">A Discord bot in pure Blood.<br><strong>It transcribes voice notes.</strong></p>
     <div class="chips">
       ${chips.map((chip) => `<span class="chip">${chip}</span>`).join('\n      ')}
     </div>

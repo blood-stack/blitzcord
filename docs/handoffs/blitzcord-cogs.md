@@ -19,7 +19,8 @@ Goal: add a Red-style cog slice to blitzcord, starting with voice-note transcrip
 - DC9: the running bot has the cog (gate `PASS bot/main.blood 13 tests`).
 - DC10: `scripts/test` exits 0, six groups (cogs 43, blitzcord 52, bot 212, rest 88, model 200, gateway 46).
 - DC11: `blood lint blitzcord bot cogs` exits 0.
-- DC12: repo published: About, topics, `assets/social-preview.png`, `CHANGELOG.md` `0.2.0`, one push, Blink audit.
+- DC12: repo published: About, topics, `assets/social-preview.png`, `CHANGELOG.md`, one push, Blink audit.
+- DC15: 1.0.0 shipped, and the surfaces say it ships with automatic voice-note transcription.
 - DC13: `scripts/run.sh voice voice-cache/fixtures` prints text for every real voice note.
 - DC14: a live voice note in a watched channel gets a reply within 10 s.
 
