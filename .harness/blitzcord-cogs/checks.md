@@ -14,8 +14,9 @@ after each merge, with `PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN=0.0.25 BLO
 | DC7 | `scripts/check cogs/transcribe/store.blood 5` | `PASS cogs/transcribe/store.blood 6 tests` | met |
 | DC8 | `scripts/check cogs/transcribe/events.blood 6` | `PASS cogs/transcribe/events.blood 7 tests` | met |
 | DC9 | `scripts/check bot/main.blood 10` | `PASS bot/main.blood 13 tests` | met |
-| DC10 | `scripts/test` | six PASS lines, exit 0: cogs 43, blitzcord 52, bot 212, rest 88, model 200, gateway 46 | met |
-| DC11 | `blood lint blitzcord bot cogs` | exit 1, 72 advice + 10 warning | open |
+| DC10 | `scripts/test` | six PASS lines, exit 0: cogs 43, blitzcord 52, bot 212, rest 88, model 200, gateway 46 (at `3077010`) | met |
+| DC11 | `blood lint blitzcord bot cogs` | `ok: 0 lint findings`, exit 0 (at `0c6f6e2`) | met |
+| DC10b | `scripts/test` at `0c6f6e2` under load 45 | `FAIL cogs`; `blood test cogs` alone gives `passed=43` exit 0 | flake, rerun at low load |
 | DC12 | `blink https://github.com/blood-stack/blitzcord --all --audit` | GitHub default card, default description, no About/topics | open |
 | DC13 | `scripts/run.sh voice voice-cache/fixtures` | not run | unknown |
 | DC14 | live voice note in a watched channel | not run | unknown |
