@@ -10,6 +10,8 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/coding/blood/blitzcord
 ExecStart=%h/coding/blood/blitzcord/scripts/run.sh
+# Cogs call tools installed per user, such as `hex` in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
 Restart=on-failure
 # Discord allows about 1,000 logins a day, so a bot that keeps failing must wait.
 RestartSec=60

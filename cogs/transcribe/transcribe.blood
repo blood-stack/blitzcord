@@ -1,0 +1,19 @@
+/// The `transcribe` cog: settings, voice-note detection and the job that posts a transcript.
+namespace transcribe
+
+/// Settings of the cog, from its object under `cogs.transcribe` in `config.json`.
+@derive(std.Json)
+pub struct Settings {
+    /// "" = Hex's selected model.
+    pub model: str = "",
+    /// "" = Hex's saved language.
+    pub language: str = "",
+    /// Channels watched for voice notes. [] = every channel the bot reads.
+    pub channels: Vec<discord.ChannelId> = [],
+    /// When set, each transcript is also posted there.
+    pub forward_to: Option<discord.ChannelId>,
+    /// Largest voice note downloaded, in bytes.
+    pub max_bytes: u64 = 25_000_000,
+    /// How long `hex` may run, in milliseconds.
+    pub timeout_ms: u64 = 120_000,
+}

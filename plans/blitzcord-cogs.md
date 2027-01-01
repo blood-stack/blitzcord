@@ -381,8 +381,10 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
 ## Checklist
 
 - [x] Measure the claims on this machine (scratch copy, live `hex`, live CDN, live message search).
-- [ ] Record initial state: `git status` clean at `2777403` (orchestrator, before `pre`).
-- [ ] `pre`
+- [x] Record initial state: `git status` clean at `2777403` (orchestrator, before `pre`). Plan committed at `dd84f8d`.
+- [x] `pre` (2027-01-01 11:50). `http` dep caps are `[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]`, not the
+  four listed above: `package.lock` pins `http` with `.Process, .Scheduler` and `blood check` fails otherwise
+  (`package.lock: 'http' exceeds its package.blood edge`). `Settings` was accepted in `pre`.
 - [ ] `cog-config`
 - [ ] `voice-mode`
 - [ ] `cog-skeleton`

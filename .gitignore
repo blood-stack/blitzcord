@@ -2,6 +2,8 @@
 /config.json
 /.config.*
 /reminders.json
+# Voice notes the transcribe cog downloads; private audio never enters Git.
+/voice-cache/
 
 # Build output
 /.blood/
