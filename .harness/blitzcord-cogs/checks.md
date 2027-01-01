@@ -28,7 +28,7 @@ after each merge, with `PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN=0.0.25 BLO
 | DC10 | six groups run one at a time at `863d327` | PASS model 200, gateway 46, rest 88, bot 212, blitzcord 52, cogs 43; 641 tests, exit 0 | met |
 | DC12 | files: `CHANGELOG.md` 0.2.0, three manifests at 0.2.0, `scripts/social-preview.mjs`, `assets/social-preview.png` 1280x640 237282 B | `blood check` ok, `blood lint` 0 findings after merge | partly met |
 | DC12 | live metadata | `gh repo view --json description,repositoryTopics` shows the new description and 10 topics | met |
-| DC12 | Blink audit | runs after the push, below | open |
+| DC12 | `blink https://github.com/blood-stack/blitzcord --all --audit` at `22b39c9` | new description in `og:description`; image still GitHub's default `1200x600 58153 bytes` until the manual social-preview upload | open (one manual step) |
 | DC13 | `scripts/run.sh voice /tmp/opencode/voice-notes` | worker, twice, exit 0, text for `bw-report-158864.ogg` (62 s real speech) and `jfk.ogg` | met offline |
 | DC13 | `scripts/voice-fixtures --help` / bare / `abc` / `shellcheck` | 0 / 2 / 2 / 0 | met |
 | DC14 | live note in a watched channel | not run, needs Kevin | unknown |

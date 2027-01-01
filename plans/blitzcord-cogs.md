@@ -404,8 +404,12 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
   `gh repo view --json description,repositoryTopics`.
 - [x] Fixtures: `scripts/voice-fixtures` (exit 0 help, 2 usage, 3 token, 4 API, 5 empty, 6 I/O),
   shellcheck clean, mocked API runs prove dry-run writes nothing, rerun skips, token redacted.
-- [ ] Blink audit after the push, and Kevin uploading `assets/social-preview.png` as the GitHub
-  social preview (GitHub keeps the old default card until that manual step).
+- [x] Blink audit after the push (`22b39c9`): `og:description` carries the new description and
+  `og:title` the repo title; the image is still GitHub's default `1200x600 58153 bytes` and the
+  auditor flags the title over Google's 60-character limit, which GitHub's own
+  `GitHub - blood-stack/blitzcord: ...` prefix cannot avoid.
+- [ ] Kevin uploading `assets/social-preview.png` at Settings → General → Social preview → Upload
+  (no API exists for that setting), then rerun the Blink audit.
 - [x] Final: `blood check`, `blood lint blitzcord bot cogs`, six test groups exit 0 one at a time at
   `863d327`: model 200, gateway 46, rest 88, bot 212, blitzcord 52, cogs 43, 641 tests.
   The parallel `scripts/test` cap of 300 s per group still kills `bot` under a load average over 30.
