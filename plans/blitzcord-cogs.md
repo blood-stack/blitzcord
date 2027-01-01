@@ -340,6 +340,7 @@ and later run one at a time on `main`.
 - `let c = std.sys.command("hex")`, then set fields; `Expr { .. }` on a call does not parse.
 - `f.sent()` is every request; `f.reply()` is what the fake accepted.
 - A test voice message uses `"flags":8192`.
+- `fails { str }` is refused (`unbound_name: str is not bound`): failure types must be records. Text errors come back as `Result<T, str>` and callers `match` or `catch`, never `?`. `Settings.parse` is `-> Result<Settings, str>`.
 
 ## Worker prompt
 
@@ -385,12 +386,12 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
 - [x] `pre` (2027-01-01 11:50). `http` dep caps are `[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]`, not the
   four listed above: `package.lock` pins `http` with `.Process, .Scheduler` and `blood check` fails otherwise
   (`package.lock: 'http' exceeds its package.blood edge`). `Settings` was accepted in `pre`.
-- [ ] `cog-config`
-- [ ] `voice-mode`
-- [ ] `cog-skeleton`
-- [ ] `cog-hex`
-- [ ] `cog-download`
-- [ ] `cog-store`
+- [x] `cog-config` (`372a456`, `PASS blitzcord/config.blood 16 tests`). `settings` carries `"enabled"` too; `Settings.parse` must skip unknown keys.
+- [x] `voice-mode` (`e9404f1`, `PASS blitzcord/start.blood 12 tests`). Lines print to stderr.
+- [x] `cog-skeleton` (`9ede6a8`, `PASS cogs/transcribe/transcribe.blood 10 tests`)
+- [x] `cog-hex` (`beff65a`, `PASS cogs/transcribe/hex.blood 4 tests`). `hex --json` prints its error JSON on stdout, not stderr.
+- [x] `cog-download` (`d639dc9`, `PASS cogs/transcribe/download.blood 5 tests`)
+- [x] `cog-store` (`b265e40`, `PASS cogs/transcribe/store.blood 6 tests`). `Store.put` fails `discord.Error`, not `str`; mode 600 comes from `std.sys.Fs.write`. `Store.has` answers from what `Store.open` read, so a keep is not visible to `has` in the same process until reopen.
 - [ ] `cog-flow`
 - [ ] `cog-wire`
 - [ ] Get the message link from Kevin; run `voice-fixtures`.
