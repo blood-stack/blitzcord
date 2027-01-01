@@ -1,7 +1,7 @@
 /// `bot`: the bot you edit. Start with `main.blood`.
 Package {
     name: "bot"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bot.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

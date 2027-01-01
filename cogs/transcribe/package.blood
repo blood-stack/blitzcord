@@ -1,7 +1,7 @@
 /// `transcribe`: the voice-note cog. Replies with a transcript made by the local `hex` CLI.
 Package {
     name: "transcribe"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
