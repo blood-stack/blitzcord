@@ -17,3 +17,49 @@ pub struct Settings {
     /// How long `hex` may run, in milliseconds.
     pub timeout_ms: u64 = 120_000,
 }
+
+/// What to write instead of a setting that has the wrong type.
+fn wrong(field: Option<str>, expected: str) -> str {
+    let key = if field is .Some(name) { "cogs.transcribe.$name" } else { "cogs.transcribe" }
+    "$key has the wrong type: expected $expected. Write \"\" for text, [] for channel IDs, a number for sizes and times"
+}
+
+/// The settings from the cog's object, or the line that says which key to fix.
+///
+/// A wrong type is refused by name, because the object is hand-written in `config.json`.
+/// Blood failure types must be records, so the reason comes back as `Result`'s text.
+pub fn Settings.parse(json: str) -> Result<Settings, str> {
+    let settings: Settings = std.json.decode<Settings>(json) catch {
+        std.json.Bad { field, expected, .. } => return .Err(wrong(field, expected)),
+    }
+    .Ok(settings)
+}
+
+/// True for a voice note: the message flag, or an audio attachment on it or on what it forwards.
+pub fn is_voice(m: discord.Message) -> bool {
+    if m.flags.contains(.IsVoiceMessage) { return true }
+    for attachment in attachments_of(m) {
+        if attachment.content_type is .Some(kind) && kind.starts_with("audio/") { return true }
+    }
+    false
+}
+
+/// The attachments of a message, then those of the messages it forwards.
+pub fn attachments_of(m: discord.Message) -> Vec<discord.Attachment> {
+    let out = m.attachments.clone()
+    for i in 0..m.message_snapshots.len() {
+        for j in 0..m.message_snapshots[i].message.attachments.len() {
+            out.push(m.message_snapshots[i].message.attachments[j].clone())
+        }
+    }
+    out
+}
+
+/// True for a voice note from someone else in a channel the settings watch.
+pub fn Settings.wants(s: Settings, m: discord.Message) -> bool {
+    if m.author.bot { return false }
+    let channel = m.channel_id
+    if !is_voice(m) { return false }
+    if s.channels.is_empty() { return true }
+    s.channels.contains(channel)
+}

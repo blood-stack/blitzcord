@@ -13,9 +13,9 @@ fail() { echo "FAIL $file: $1"; exit 1; }
 blood check || fail "blood check"
 lint=$(blood lint "$file" 2>&1) || {
   # Nothing calls these exports until the app cards join the parts, so allow that one rule in
-  # blitzcord/ and bot/. A plain `blood lint` at the end of the plan still reports it.
+  # blitzcord/, bot/ and cogs/. A plain `blood lint` at the end of the plan still reports it.
   other=$(grep -E '(warning|error) lint\[' <<<"$lint" | grep -v 'lint\[unwired_export\]')
-  { [[ $file == blitzcord/* || $file == bot/* ]] && [[ $lint == *'lint[unwired_export]'* && -z $other ]]; } \
+  { [[ $file == blitzcord/* || $file == bot/* || $file == cogs/* ]] && [[ $lint == *'lint[unwired_export]'* && -z $other ]]; } \
     || { printf '%s\n' "$lint"; fail "blood lint"; }
 }
 out=$(timeout 300 blood test "$tests" 2>&1); rc=$?

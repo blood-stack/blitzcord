@@ -1,0 +1,99 @@
+/// What the cog knows about a message: its settings and whether it is a voice note.
+namespace transcribe.transcribe_tests
+
+/// A `MESSAGE_CREATE` message, as Discord sends it.
+fn message(json: str) -> discord.Message fails { discord.Error } {
+    let .MessageCreate(m) = discord.Event.from_json("MESSAGE_CREATE", std.bytes.of_str(json)) else {
+        fail .Config("the JSON isn't a MESSAGE_CREATE")
+    }
+    m
+}
+
+/// The settings from the cog's object, for tests where they must be readable.
+fn settings(json: str) -> transcribe.Settings fails { discord.Error } {
+    match transcribe.Settings.parse(json) { .Ok(s) => s, .Err(e) => fail .Config(e) }
+}
+
+/// A message with the fields the cog reads.
+fn note(channel: str, flags: u64, attachments: str) -> str {
+    "{\"id\":\"1\",\"channel_id\":\"$channel\",\"author\":{\"id\":\"9\"},\"flags\":$flags,\"attachments\":$attachments}"
+}
+
+/// A forwarded message, which holds the original's attachments in a snapshot.
+fn forwarded(channel: str, attachments: str) -> str {
+    "{\"id\":\"1\",\"channel_id\":\"$channel\",\"author\":{\"id\":\"9\"},\"message_snapshots\":[{\"message\":{\"attachments\":$attachments}}]}"
+}
+
+const VOICE: str = r#"[{"id":"10","filename":"voice-message.ogg","content_type":"audio/ogg"}]"#
+
+/// What `Settings.parse` said about bad settings.
+fn refusal(json: str) -> str {
+    match transcribe.Settings.parse(json) { .Ok(_) => "", .Err(e) => e }
+}
+
+test "a voice note is voice" {
+    let m = message(note("5", 8192, "[]"))?
+    assert transcribe.is_voice(m)
+}
+
+test "a text message is not voice" {
+    let m = message(note("5", 0, "[]"))?
+    assert !transcribe.is_voice(m)
+}
+
+test "an audio attachment is voice without the flag" {
+    let m = message(note("5", 0, VOICE))?
+    assert transcribe.is_voice(m)
+}
+
+test "a forwarded note yields its attachment" {
+    let m = message(forwarded("5", VOICE))?
+    assert transcribe.is_voice(m)
+    let found = transcribe.attachments_of(m)
+    assert found.len() == 1
+    assert found[0].id == discord.AttachmentId.new(10)
+}
+
+test "a bot author is not wanted" {
+    let m = message(r#"{"id":"1","channel_id":"5","author":{"id":"9","bot":true},"flags":8192}"#)?
+    let s = settings("{}")?
+    assert !s.wants(m)
+}
+
+test "a channel that is not in the list is not wanted" {
+    let m = message(note("5", 8192, "[]"))?
+    let s = settings(r#"{"channels":["6"]}"#)?
+    assert !s.wants(m)
+}
+
+test "an empty channel list wants every channel" {
+    let m = message(note("5", 8192, "[]"))?
+    let s = settings("{}")?
+    assert s.wants(m)
+}
+
+test "every setting starts at its default" {
+    let s = settings("{}")?
+    assert s.model == ""
+    assert s.language == ""
+    assert s.channels.is_empty()
+    assert s.forward_to is .None
+    assert s.max_bytes == 25_000_000
+    assert s.timeout_ms == 120_000
+}
+
+test "settings are read from the cog's object" {
+    let s = settings(r#"{"model":"small","language":"en","channels":["7"],"forward_to":"8","max_bytes":1234,"timeout_ms":5000}"#)?
+    assert s.model == "small"
+    assert s.language == "en"
+    assert s.channels[0] == discord.ChannelId.new(7)
+    assert s.forward_to is .Some(id) && id == discord.ChannelId.new(8)
+    assert s.max_bytes == 1234
+    assert s.timeout_ms == 5000
+}
+
+test "a setting of the wrong type names the key and the fix" {
+    let said = refusal(r#"{"max_bytes":"big"}"#)
+    assert said.contains("cogs.transcribe.max_bytes")
+    assert said.contains("Write")
+}
