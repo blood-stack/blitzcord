@@ -34,24 +34,30 @@ priv struct Failure {
     message: str = "",
 }
 
-/// What `hex` said when it failed: its stderr when it writes there, else the `message` of the
+/// What the program said when it failed: its stderr when it writes there, else the `message` of the
 /// JSON error reply it prints on stdout with `--json`.
-priv fn hex_said(out: std.sys.Output) -> str {
+priv fn said_by(program: str, out: std.sys.Output) -> str {
     let said = out.stderr.trim()
-    if !said.is_empty() { return "hex: $said" }
+    if !said.is_empty() { return "$program: $said" }
     let bad: Failure = match (try std.json.decode<Failure>(out.stdout)) {
         .Ok(reply) => reply,
-        .Err(_) => return "hex failed without saying why",
+        .Err(_) => return "$program failed without saying why",
     }
     if bad.code == "no-speech" { return "no speech" }
-    if !bad.message.is_empty() { return "hex: ${bad.message}" }
-    "hex failed without saying why"
+    if !bad.message.is_empty() { return "$program: ${bad.message}" }
+    "$program failed without saying why"
 }
 
 /// Runs `hex transcribe --json` on `path` and returns what it heard. `s` picks the model, the
 /// language and the time limit; an empty model or language leaves Hex's own choice alone.
 pub fn transcribe_file(path: str, s: Settings) -> Result<Transcript, str> needs { std.sys.Process } {
-    let cmd = std.sys.command("hex")
+    transcribe_with("hex", path, s)
+}
+
+/// Runs `program transcribe --json` on `path`, as [[transcribe_file]] runs `hex`: any program that
+/// answers the same way, which is how a test stands one in.
+pub fn transcribe_with(program: str, path: str, s: Settings) -> Result<Transcript, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
     cmd.args = ["transcribe", "--json", path.clone()]
     if !s.model.is_empty() {
         cmd.args.push("--model")
@@ -63,13 +69,13 @@ pub fn transcribe_file(path: str, s: Settings) -> Result<Transcript, str> needs 
     }
     cmd.timeout_ns = s.timeout_ms * 1_000_000
     let out = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output: e } => return .Err(hex_said(e)),
-        std.sys.IoError { kind: .TimedOut, .. } => return .Err("hex took longer than ${s.timeout_ms} ms"),
-        std.sys.IoError { .. } => return .Err("can't run hex: is it on PATH?"),
+        std.sys.Nonzero { output: e } => return .Err(said_by(program.clone(), e)),
+        std.sys.IoError { kind: .TimedOut, .. } => return .Err("$program took longer than ${s.timeout_ms} ms"),
+        std.sys.IoError { .. } => return .Err("can't run $program: is it on PATH?"),
     }
-    let reply: Reply = std.json.decode(out.stdout) catch { _ => return .Err("hex printed no reply I could read") }
-    if reply.version != 6 { return .Err("hex reply version ${reply.version}, expected 6") }
-    if reply.status != "transcript" { return .Err("hex said ${reply.status}, not a transcript") }
+    let reply: Reply = std.json.decode(out.stdout) catch { _ => return .Err("$program printed no reply I could read") }
+    if reply.version != 6 { return .Err("$program reply version ${reply.version}, expected 6") }
+    if reply.status != "transcript" { return .Err("$program said ${reply.status}, not a transcript") }
     let text = reply.text.trim()
     if text.is_empty() { return .Err("no speech") }
     .Ok(Transcript { text, secs: out.elapsed_ms.to_f64() / 1000.0 })

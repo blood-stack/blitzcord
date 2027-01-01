@@ -93,23 +93,80 @@ pub struct Job {
 }
 
 /// What the cog still has to do in this run of the bot.
-priv struct Waiting {
+pub struct Waiting {
     jobs: Vec<Job> = [],
     /// The attachments taken in this run, so the same note is never done twice. [[Store]] has those from
     /// before the bot started.
     taken: Vec<u64> = [],
 }
 
-/// The cog: its settings, the transcripts it keeps, the folder voice notes go to, and the way to text.
+/// The voice notes waiting for a transcript, oldest first.
+///
+/// It sits beside the [[Cog]], not inside it: a lock is a handle, and the bot copies the cog to the thread
+/// that transcribes. Plain data can cross; a lock would make the cog linear, and the bot could not read a
+/// cog out of the `Option` it keeps when the cog is off.
+pub struct Queue { priv waiting: std.sync.Mutex<Waiting> }
+
+/// The queue of one run of the bot, with nothing waiting.
+pub fn Queue.new() -> Queue { Queue { waiting: std.sync.Mutex.new(Waiting {}) } }
+
+/// Frees the queue.
+pub fn Queue.close(move q: Queue) {
+    let Queue { waiting, .. } = move q
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+/// How many voice notes still wait for a transcript.
+pub fn Queue.waiting(q: Queue) -> u64 { q.waiting.with { mut w => w.jobs.len() } }
+
+/// The next voice note to transcribe, oldest first.
+pub fn Queue.next_job(q: Queue) -> Option<Job> {
+    q.waiting.with { mut w =>
+        if w.jobs.is_empty() {
+            Option<Job>.None
+        } else {
+            let first = w.jobs[0].clone()
+            let rest: Vec<Job> = []
+            for i in 1..w.jobs.len() { rest.push(w.jobs[i].clone()) }
+            w.jobs = rest
+            Option<Job>.Some(first)
+        }
+    }
+}
+
+/// Puts a voice note in line, and remembers that this run took its attachment.
+pub fn Queue.put(q: Queue, move job: Job) {
+    q.waiting.with { mut w =>
+        w.taken.push(job.attachment)
+        w.jobs.push(job)
+    }
+}
+
+/// Puts a voice note that failed back in line, with one more try counted.
+pub fn Queue.retry(q: Queue, move job: Job) {
+    q.waiting.with { mut w => w.jobs.push(Job { tries: job.tries + 1, ..job }) }
+}
+
+/// True if this attachment was taken in this run of the bot already.
+pub fn Queue.taken(q: Queue, id: u64) -> bool {
+    q.waiting.with { mut w =>
+        let found = false
+        for taken in w.taken { if taken == id { found = true } }
+        found
+    }
+}
+
+/// The cog: its settings, the transcripts it keeps, the folder voice notes go to, and the program that
+/// turns one into text. Everything here is plain data, so the bot may copy it to another thread.
 pub struct Cog {
     pub settings: Settings,
     pub store: Store,
     /// The folder for downloaded voice notes and their transcripts, such as `voice-cache`.
     pub home: str,
-    /// The transcriber a test puts here instead of `hex`. `.None`, which is what [[Cog.open]] makes, turns
-    /// one file into text with [[transcribe_file]] and this cog's settings.
-    pub hear: Option<fn(str) -> Result<Transcript, str>>,
-    priv waiting: std.sync.Mutex<Waiting>,
+    /// The program that turns a voice note into text. `""`, which is what [[Cog.open]] makes, is `hex`; any
+    /// other text names a program that answers as `hex transcribe --json` does, which is how a test stands
+    /// one in. A name rather than a function, because a function would stop the cog crossing to a thread.
+    pub hear: str,
 }
 
 /// A folder only its owner may read, for the voice notes that are being transcribed: `0700`.
@@ -127,15 +184,8 @@ pub fn Cog.open(settings: Settings, home: str) -> Cog needs { std.sys.Fs, std.sy
         settings: settings.clone(),
         store: Store.open(std.path.join(home, "transcripts.json")),
         home: home.clone(),
-        hear: .None,
-        waiting: std.sync.Mutex.new(Waiting {}),
+        hear: "",
     }
-}
-
-/// Frees the cog.
-pub fn Cog.close(move cog: Cog) {
-    let Cog { waiting, .. } = move cog
-    let _ = std.sync.Mutex.into_inner(move waiting)
 }
 
 /// Makes the folder that holds the audio, which only its owner may read.
@@ -145,48 +195,17 @@ priv fn make_home(home: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-/// How many voice notes still wait for a transcript.
-pub fn Cog.waiting(cog: Cog) -> u64 { cog.waiting.with { mut w => w.jobs.len() } }
-
-/// The next voice note to transcribe, oldest first.
-pub fn Cog.next_job(cog: Cog) -> Option<Job> {
-    cog.waiting.with { mut w =>
-        if w.jobs.is_empty() {
-            Option<Job>.None
-        } else {
-            let first = w.jobs[0].clone()
-            let rest: Vec<Job> = []
-            for i in 1..w.jobs.len() { rest.push(w.jobs[i].clone()) }
-            w.jobs = rest
-            Option<Job>.Some(first)
-        }
-    }
-}
-
-/// True if this attachment was taken in this run of the bot already.
-priv fn Cog.taken(cog: Cog, id: u64) -> bool {
-    cog.waiting.with { mut w =>
-        let found = false
-        for taken in w.taken { if taken == id { found = true } }
-        found
-    }
-}
-
 /// Puts a voice note in line for a transcript, once.
 ///
 /// Jobs run from the bot's tick, not from the event: a transcript takes seconds, and Discord's REST client
-/// can't cross to another thread. [[Store]] stops a note from before the start, and what this cog took
+/// can't cross to another thread. [[Store]] stops a note from before the start, and what this run took
 /// stops one from this run. The context comes with the bot's arm and is not answered.
-pub fn Cog.on_message(cog: Cog, ctx: discord.Context, m: discord.Message) needs { discord.Io } {
+pub fn Cog.on_message(cog: Cog, queue: Queue, ctx: discord.Context, m: discord.Message) needs { discord.Io } {
     if !cog.settings.wants(m) { return }
     let audio = match audio_of(m) { .Some(a) => a, .None => return }
     let id = audio.id.get()
-    if cog.store.has(id) || cog.taken(id) { return }
-    let job = job_of(m, audio)
-    cog.waiting.with { mut w =>
-        w.taken.push(job.attachment)
-        w.jobs.push(job)
-    }
+    if cog.store.has(id) || queue.taken(id) { return }
+    queue.put(job_of(m, audio))
 }
 
 /// The first audio file of a message, or of the message it forwards.
@@ -249,17 +268,10 @@ priv fn remove_audio(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-/// What this cog's transcriber says about one file: the one a test put in `hear`, or `hex` with the cog's
-/// settings. A `fn` value can't capture anything or call a service, so `hex` is reached outside the field.
+/// What this cog's transcriber says about one file: the program in `hear`, or `hex` when that is empty.
 fn hears(cog: Cog, path: str) -> Result<Transcript, str> needs { std.sys.Process } {
-    match cog.hear {
-        // A call through a `fn` value borrows its argument, so what comes back is copied out here.
-        .Some(hear) => match hear(path.clone()) {
-            .Ok(said) => .Ok(Transcript { text: said.text.clone(), secs: said.secs }),
-            .Err(why) => .Err(why.clone()),
-        },
-        .None => transcribe_file(path, cog.settings),
-    }
+    let program = if cog.hear.is_empty() { "hex" } else { cog.hear.clone() }
+    transcribe_with(program, path, cog.settings)
 }
 
 /// Turns one file into what it said, with this cog's settings, as `run.sh voice` does.
@@ -269,17 +281,17 @@ pub fn Cog.transcribe_file(cog: Cog, path: str) -> Result<Transcript, str> needs
 
 /// Runs what waits. The bot calls this from its tick, which is why a transcript never holds up the event
 /// thread. A failure is tried again at the next tick, [[MOST_TRIES]] times at most, and then said once.
-pub fn Cog.run_jobs(cog: Cog, api: discord.rest.Client)
+pub fn Cog.run_jobs(cog: Cog, queue: Queue, api: discord.rest.Client)
     needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let more = true
     while more {
-        match cog.next_job() {
+        match queue.next_job() {
             .Some(job) => match cog.run_job(api, job) {
                 .Ok(_) => (),
                 .Err(why) => {
                     more = false
                     if job.tries + 1 < MOST_TRIES {
-                        cog.waiting.with { mut w => w.jobs.push(Job { tries: job.tries + 1, ..job }) }
+                        queue.retry(job)
                     } else {
                         give_up(api, job, why)
                     }

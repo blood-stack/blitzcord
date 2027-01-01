@@ -30,22 +30,44 @@ fn stub_cdn() needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.on_get("/cdn/voice.ogg", 200, "ogg bytes")
 }
 
-/// Opens the cog in the test's folder, with this transcriber in place of `hex`, answers the command and
-/// frees it again. The cog holds the transcriber, which no closure may capture, so the handler makes its
-/// own cog from the settings and the folder.
+/// Opens the cog in the test's folder, with the program in `hear` in place of `hex`, answers the
+/// command and frees it again. The cog cannot cross a closure, so the handler makes its own cog from
+/// the settings and the folder.
 fn answer(ctx: discord.Context, event: transcribe.Events, dir: str, settings: transcribe.Settings,
-          hear: fn(str) -> Result<transcribe.Transcript, str>)
+          hear: str)
     needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
     let cog = transcribe.Cog.open(settings.clone(), dir.clone())
-    defer cog.close()
-    cog.hear = .Some(hear)
+    cog.hear = hear.clone()
     event.on(ctx, cog)?
 }
 
-/// What a test's transcriber hears.
-fn heard(text: str) -> Result<transcribe.Transcript, str> {
-    .Ok(transcribe.Transcript { text: text.clone(), secs: 0.4 })
+/// Readable and executable by its owner only: `0700`.
+const EXECUTABLE: u32 = 448
+
+/// A stand-in for `hex` at `path`: it prints `reply` and exits with `code`, as `hex transcribe
+/// --json FILE` does.
+fn stand_in(path: str, reply: str, code: u64) -> str needs { std.sys.Fs } fails { discord.Error } {
+    let script = "#!/bin/sh\nprintf '%s' '$reply'\nexit $code\n"
+    write_script(path.clone(), script) catch {
+        e => fail .Config("can't write $path: ${e.kind}"),
+    }
+    path.clone()
 }
+
+/// Writes the program at `path`, readable and runnable by its owner only.
+fn write_script(path: str, script: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, EXECUTABLE) catch { e => return .Err(e) }
+    file.write_all(std.bytes.of_str(script)) catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            return .Err(e)
+        },
+    }
+    try file.commit()
+}
+
+/// What a `hex` that heard words prints.
+const SAYS_HELLO: str = r#"{"version":6,"status":"transcript","text":"hello there"}"#
 
 test "a discord.com link names the channel and the message" {
     let (channel, message) = pair("https://discord.com/channels/200/100/1588405433695998094")?
@@ -87,8 +109,9 @@ test "/t transcribes the voice note it was given" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let said = settings("{}")?
+                    let script = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
                     f.api().reply("GET /channels/100/messages/123", .Json(NOTE))
-                    assert f.run("/t message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("hello there") }) }? is .Handled
+                    assert f.run("/t message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), script.clone()) }? is .Handled
                     assert f.reply().content == "🎙 hello there"
                 }
             }
@@ -105,9 +128,10 @@ test "/transcribe is the same command" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let said = settings("{}")?
+                    let script = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
                     f.api().reply("GET /channels/100/messages/123", .Json(NOTE))
-                    assert f.run("/transcribe message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("the words") }) }? is .Handled
-                    assert f.reply().content == "🎙 the words"
+                    assert f.run("/transcribe message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), script.clone()) }? is .Handled
+                    assert f.reply().content == "🎙 hello there"
                 }
             }
         })?
@@ -122,7 +146,7 @@ test "/t says so when the message has no voice note" {
                 defer f.close()
                 let said = settings("{}")?
                 f.api().reply("GET /channels/100/messages/124", .Json(TEXT))
-                assert f.run("/t message:124") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("") }) }? is .Handled
+                assert f.run("/t message:124") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), "".clone()) }? is .Handled
                 assert f.reply().content.contains("no voice note")
                 assert f.reply().ephemeral
             }
