@@ -1,0 +1,97 @@
+/// The cog's command: `/t` and `/transcribe` transcribe a voice note by hand.
+namespace transcribe
+
+/// What `/t` says instead of trying to read the argument.
+priv const NOT_A_LINK: str = "That isn't a message link. Use the message's link, or its ID in this channel"
+
+/// Transcribe a voice note
+@derive(discord.SlashCommand)
+@discord.SlashCommand(alias: "t")
+pub struct Transcribe {
+    /// The message's link, or its ID in this channel
+    pub message: str,
+}
+
+/// The cog's commands. Commands only: a listener in here would take the messages the bot's own
+/// `MessageCreate` needs, and starve it.
+@derive(discord.Events)
+pub enum Events { Transcribe(Transcribe) }
+
+/// Answers the command with the transcript of the voice note it names.
+pub fn Events.on(e: Events, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Fs, std.sys.Process } fails { discord.Error } {
+    match e { .Transcribe(c) => c.run(ctx, cog)? }
+}
+
+/// The channel and message that `/t` was given: a message link, or the ID of a message in this channel.
+///
+/// A link is `https://discord.com/channels/<server or @me>/<channel>/<message>`, and Discord's other
+/// hosts work too. The ID alone has no channel, so its channel comes back as 0 and the caller uses the one
+/// the command was used in.
+pub fn parse_link(text: str) -> Result<(discord.ChannelId, discord.MessageId), str> {
+    let link = link_body(text.clone())
+    if is_number(link.clone()) {
+        let id = std.num.parse_u64(link.clone()) catch { _ => return .Err(NOT_A_LINK) }
+        return .Ok((discord.ChannelId.new(0), discord.MessageId.new(id)))
+    }
+    let at = link.find("/channels/") catch { _ => return .Err(NOT_A_LINK) }
+    let host = link[0..at].clone()
+    let discord_host = host == "discord.com" || host == "discordapp.com"
+        || host.ends_with(".discord.com") || host.ends_with(".discordapp.com")
+    if !discord_host { return .Err(NOT_A_LINK) }
+    let parts = link[at + 10..].clone().split("/")
+    if parts.len() != 3 { return .Err(NOT_A_LINK) }
+    if parts[0] != "@me" && !is_number(parts[0].clone()) { return .Err(NOT_A_LINK) }
+    if !is_number(parts[1].clone()) || !is_number(parts[2].clone()) { return .Err(NOT_A_LINK) }
+    let channel = std.num.parse_u64(parts[1].clone()) catch { _ => return .Err(NOT_A_LINK) }
+    let message = std.num.parse_u64(parts[2].clone()) catch { _ => return .Err(NOT_A_LINK) }
+    .Ok((discord.ChannelId.new(channel), discord.MessageId.new(message)))
+}
+
+/// The link as people copy it: without the angle brackets around it, and without its scheme.
+priv fn link_body(text: str) -> str {
+    let out = text.trim()
+    if out.starts_with("<") && out.ends_with(">") { out = out[1..out.len() - 1].clone() }
+    if out.starts_with("https://") { out = out[8..].clone() } else if out.starts_with("http://") { out = out[7..].clone() }
+    out
+}
+
+/// True for a text of digits only, as Discord writes ids.
+priv fn is_number(text: str) -> bool {
+    if text.is_empty() { return false }
+    for b in std.bytes.of_str(text) { if b < '0' || b > '9' { return false } }
+    true
+}
+
+/// Transcribes the voice note this command names and posts its text in the channel, as a reply to the note.
+fn Transcribe.run(c: Transcribe, ctx: discord.Context, cog: Cog)
+    needs { discord.Io, std.sys.Fs, std.sys.Process } fails { discord.Error } {
+    let (channel, message) = match parse_link(c.message) {
+        .Ok(pair) => pair,
+        .Err(why) => {
+            ctx.reply(why, ephemeral: true)?
+            return
+        },
+    }
+    let here = ctx.channel_id()?
+    let channel = if channel.get() == 0 { here } else { channel }
+    let found = ctx.api().get_message(channel, message) catch {
+        e => {
+            ctx.reply("I can't read that message: ${std.text.show(e)}", ephemeral: true)?
+            return
+        },
+    }
+    let audio = match audio_of(found.clone()) {
+        .Some(audio) => audio,
+        .None => {
+            ctx.reply("That message has no voice note.", ephemeral: true)?
+            return
+        },
+    }
+    // "thinking…" for the minutes a long voice note may take, and gone once the transcript is posted.
+    ctx.defer_reply()?
+    match cog.run_job(ctx.api(), job_of(found, audio)) {
+        .Ok(_) => ctx.delete_reply()?,
+        .Err(why) => ctx.edit_reply("I couldn't transcribe that voice note: $why")?,
+    }
+}

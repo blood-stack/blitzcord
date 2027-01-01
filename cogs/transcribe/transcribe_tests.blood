@@ -97,3 +97,203 @@ test "a setting of the wrong type names the key and the fix" {
     assert said.contains("cogs.transcribe.max_bytes")
     assert said.contains("Write")
 }
+
+// The job that turns a voice note into a replied transcript.
+
+/// A voice note that holds a file the stub server answers for.
+const NOTE: str = r#"[{"id":"10","filename":"voice-message.ogg","content_type":"audio/ogg","url":"https://cdn.test/cdn/voice.ogg"}]"#
+
+/// A cog in a folder of its own, whose transcriber the test puts in place.
+fn cog(dir: str) -> transcribe.Cog needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+    transcribe.Cog.open(settings("{}")?, dir.clone())
+}
+
+/// A cog whose `forward_to` channel is the one with this ID.
+fn forwarding(dir: str, channel: str) -> transcribe.Cog needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+    transcribe.Cog.open(settings("{\"forward_to\":\"$channel\"}")?, dir.clone())
+}
+
+/// What a voice note in channel 5 becomes, from the address of its file.
+fn voice_job(url: str) -> transcribe.Job {
+    transcribe.Job {
+        attachment: 10,
+        message: 123,
+        channel: discord.ChannelId.new(5),
+        author: discord.UserId.new(9),
+        url: url.clone(),
+        jump: "https://discord.com/channels/200/5/123",
+        tries: 0,
+    }
+}
+
+/// The next voice note to transcribe, for tests that need it.
+fn take_job(cog: transcribe.Cog) -> transcribe.Job fails { discord.Error } {
+    match cog.next_job() { .Some(job) => job, .None => fail .Config("the voice note made no job") }
+}
+
+/// The transcript the test's transcriber heard.
+fn heard(text: str) -> Result<transcribe.Transcript, str> {
+    .Ok(transcribe.Transcript { text: text.clone(), secs: 0.4 })
+}
+
+/// Sends the stub server's file for the voice note.
+fn stub_cdn() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/cdn/voice.ogg", 200, "ogg bytes")
+}
+
+test "a voice note is enqueued once and not twice" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let cog = cog(dir.clone())?
+                defer cog.close()
+                let ctx = f.context()
+                cog.on_message(ctx, message(note("5", 8192, NOTE))?)
+                cog.on_message(ctx, message(note("5", 8192, NOTE))?)
+                assert cog.waiting() == 1
+                let job = take_job(cog)?
+                assert job.attachment == 10
+                assert job.message == 1
+                assert job.channel == discord.ChannelId.new(5)
+                assert job.url == "https://cdn.test/cdn/voice.ogg"
+                assert cog.waiting() == 0
+            }
+        })?
+    }
+}
+
+test "a message that isn't a voice note is ignored" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let cog = cog(dir.clone())?
+                defer cog.close()
+                cog.on_message(f.context(), message(note("5", 0, "[]"))?)
+                assert cog.waiting() == 0
+            }
+        })?
+    }
+}
+
+test "a voice note that was kept already is ignored" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let store = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                store.put(transcribe.Kept { attachment: 10, message: 1, channel: 5, text: "said before" })?
+                let cog = cog(dir.clone())?
+                defer cog.close()
+                cog.on_message(f.context(), message(note("5", 8192, NOTE))?)
+                assert cog.waiting() == 0
+            }
+        })?
+    }
+}
+
+test "the transcript is posted as a reply that pings nobody" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let ctx = f.context()
+                    let cog = cog(dir.clone())?
+                    defer cog.close()
+                    cog.hear = .Some({ path => heard("hello there") })
+                    assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
+                    assert f.reply().content == "🎙 hello there"
+                    let sent = f.sent()
+                    assert sent.len() == 1
+                    assert sent[0].route == "POST /channels/5/messages"
+                    assert sent[0].body.contains("\"message_reference\":{\"message_id\":\"123\"}")
+                    assert sent[0].body.contains("\"allowed_mentions\":{\"parse\":[],\"replied_user\":false}")
+                }
+            }
+        })?
+    }
+}
+
+test "with forward_to the transcript is posted there too" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let ctx = f.context()
+                    let cog = forwarding(dir.clone(), "8")?
+                    defer cog.close()
+                    cog.hear = .Some({ path => heard("the words") })
+                    assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
+                    let sent = f.sent()
+                    assert sent.len() == 2
+                    assert sent[0].route == "POST /channels/5/messages"
+                    assert sent[1].route == "POST /channels/8/messages"
+                    assert sent[1].body.contains("<@9> in <#5>: the words")
+                    assert sent[1].body.contains("https://discord.com/channels/200/5/123")
+                }
+            }
+        })?
+    }
+}
+
+test "a transcript that is kept is left in the file, and the audio is not" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let ctx = f.context()
+                    let cog = cog(dir.clone())?
+                    defer cog.close()
+                    cog.hear = .Some({ path => heard("hello there") })
+                    assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
+                    let kept = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                    assert kept.has(10)
+                    let audio = std.path.join(dir.clone(), "10.ogg")
+                    assert !(std.sys.Fs.exists(audio) catch { _ => false })
+                }
+            }
+        })?
+    }
+}
+
+test "a failure posts nothing and the job waits to be tried again" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("cog", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let ctx = f.context()
+                    let cog = cog(dir.clone())?
+                    defer cog.close()
+                    cog.hear = .Some({ path => .Err("hex heard no speech") })
+                    cog.on_message(ctx, message(note("5", 8192, NOTE))?)
+                    cog.run_jobs(ctx.api())
+                    assert f.sent().is_empty()
+                    assert cog.waiting() == 1
+                    let again = take_job(cog)?
+                    assert again.tries == 1
+                }
+            }
+        })?
+    }
+}
+
+test "the cog's switch is not one of its settings" {
+    let s = settings(r#"{"enabled":true,"model":"small"}"#)?
+    assert s.model == "small"
+}

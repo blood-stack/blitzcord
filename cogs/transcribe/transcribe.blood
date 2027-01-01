@@ -39,9 +39,17 @@ pub fn Settings.parse(json: str) -> Result<Settings, str> {
 pub fn is_voice(m: discord.Message) -> bool {
     if m.flags.contains(.IsVoiceMessage) { return true }
     for attachment in attachments_of(m) {
-        if attachment.content_type is .Some(kind) && kind.starts_with("audio/") { return true }
+        if is_audio(attachment) { return true }
     }
     false
+}
+
+/// True for a file that says it holds audio, which is what a voice note is.
+fn is_audio(a: discord.Attachment) -> bool {
+    match a.content_type {
+        .Some(kind) => kind.starts_with("audio/"),
+        .None => false,
+    }
 }
 
 /// The attachments of a message, then those of the messages it forwards.
@@ -62,4 +70,235 @@ pub fn Settings.wants(s: Settings, m: discord.Message) -> bool {
     if !is_voice(m) { return false }
     if s.channels.is_empty() { return true }
     s.channels.contains(channel)
+}
+
+// The job that turns one voice note into one replied transcript.
+
+/// One voice note on its way to a transcript.
+pub struct Job {
+    /// The voice note's attachment id, which the transcript is kept by.
+    pub attachment: u64,
+    /// The message the voice note came in.
+    pub message: u64,
+    /// The channel of that message.
+    pub channel: discord.ChannelId,
+    /// Who sent it, for the line that goes to `forward_to`.
+    pub author: discord.UserId,
+    /// The signed address of the audio, which stops working after a while.
+    pub url: str,
+    /// The message's link, for the line that goes to `forward_to`.
+    pub jump: str,
+    /// How many times it was tried already.
+    pub tries: u64,
+}
+
+/// What the cog still has to do in this run of the bot.
+priv struct Waiting {
+    jobs: Vec<Job> = [],
+    /// The attachments taken in this run, so the same note is never done twice. [[Store]] has those from
+    /// before the bot started.
+    taken: Vec<u64> = [],
+}
+
+/// The cog: its settings, the transcripts it keeps, the folder voice notes go to, and the way to text.
+pub struct Cog {
+    pub settings: Settings,
+    pub store: Store,
+    /// The folder for downloaded voice notes and their transcripts, such as `voice-cache`.
+    pub home: str,
+    /// The transcriber a test puts here instead of `hex`. `.None`, which is what [[Cog.open]] makes, turns
+    /// one file into text with [[transcribe_file]] and this cog's settings.
+    pub hear: Option<fn(str) -> Result<Transcript, str>>,
+    priv waiting: std.sync.Mutex<Waiting>,
+}
+
+/// A folder only its owner may read, for the voice notes that are being transcribed: `0700`.
+priv const PRIVATE: u32 = 448
+
+/// The most often one voice note is tried before the cog says it can't.
+pub const MOST_TRIES: u64 = 3
+
+/// The cog from its settings, in a folder that keeps its transcripts and its audio. The folder is made if
+/// it isn't there, only its owner may read it, and nothing is waiting.
+pub fn Cog.open(settings: Settings, home: str) -> Cog needs { std.sys.Fs, std.sys.Stdio } {
+    let there = std.sys.Fs.exists(home) catch { std.sys.IoError { .. } => false }
+    if !there { make_home(home) }
+    Cog {
+        settings: settings.clone(),
+        store: Store.open(std.path.join(home, "transcripts.json")),
+        home: home.clone(),
+        hear: .None,
+        waiting: std.sync.Mutex.new(Waiting {}),
+    }
+}
+
+/// Frees the cog.
+pub fn Cog.close(move cog: Cog) {
+    let Cog { waiting, .. } = move cog
+    let _ = std.sync.Mutex.into_inner(move waiting)
+}
+
+/// Makes the folder that holds the audio, which only its owner may read.
+priv fn make_home(home: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.create_dir_mode(home, PRIVATE) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("can't make the voice-note folder $home")
+    }
+}
+
+/// How many voice notes still wait for a transcript.
+pub fn Cog.waiting(cog: Cog) -> u64 { cog.waiting.with { mut w => w.jobs.len() } }
+
+/// The next voice note to transcribe, oldest first.
+pub fn Cog.next_job(cog: Cog) -> Option<Job> {
+    cog.waiting.with { mut w =>
+        if w.jobs.is_empty() {
+            Option<Job>.None
+        } else {
+            let first = w.jobs[0].clone()
+            let rest: Vec<Job> = []
+            for i in 1..w.jobs.len() { rest.push(w.jobs[i].clone()) }
+            w.jobs = rest
+            Option<Job>.Some(first)
+        }
+    }
+}
+
+/// True if this attachment was taken in this run of the bot already.
+priv fn Cog.taken(cog: Cog, id: u64) -> bool {
+    cog.waiting.with { mut w =>
+        let found = false
+        for taken in w.taken { if taken == id { found = true } }
+        found
+    }
+}
+
+/// Puts a voice note in line for a transcript, once.
+///
+/// Jobs run from the bot's tick, not from the event: a transcript takes seconds, and Discord's REST client
+/// can't cross to another thread. [[Store]] stops a note from before the start, and what this cog took
+/// stops one from this run. The context comes with the bot's arm and is not answered.
+pub fn Cog.on_message(cog: Cog, ctx: discord.Context, m: discord.Message) needs { discord.Io } {
+    if !cog.settings.wants(m) { return }
+    let audio = match audio_of(m) { .Some(a) => a, .None => return }
+    let id = audio.id.get()
+    if cog.store.has(id) || cog.taken(id) { return }
+    let job = job_of(m, audio)
+    cog.waiting.with { mut w =>
+        w.taken.push(job.attachment)
+        w.jobs.push(job)
+    }
+}
+
+/// The first audio file of a message, or of the message it forwards.
+fn audio_of(m: discord.Message) -> Option<discord.Attachment> {
+    for attachment in attachments_of(m) {
+        if is_audio(attachment) { return .Some(attachment.clone()) }
+    }
+    .None
+}
+
+/// The job that turns this file of this message into a transcript.
+fn job_of(m: discord.Message, a: discord.Attachment) -> Job {
+    let place = match m.guild_id { .Some(guild) => "${guild}", .None => "@me" }
+    Job {
+        attachment: a.id.get(),
+        message: m.id.get(),
+        channel: m.channel_id,
+        author: m.author.id,
+        url: a.url.clone(),
+        jump: "https://discord.com/channels/$place/${m.channel_id}/${m.id}",
+        tries: 0,
+    }
+}
+
+/// Downloads one voice note, turns it into text and posts it as a reply to the message it came in. The
+/// audio is removed either way; the transcript is kept only after Discord took the message.
+pub fn Cog.run_job(cog: Cog, api: discord.rest.Client, job: Job) -> Result<(), str>
+    needs { discord.Io, std.sys.Fs, std.sys.Process } {
+    let audio = std.path.join(cog.home, "${job.attachment}.ogg")
+    defer remove_audio(audio)
+    download(job.url, audio, cog.settings.max_bytes)?
+    let transcript = hears(cog, audio)?
+    let quiet = discord.AllowedMentions.none()
+    let said = api.create_message(job.channel, discord.MessageOptions {
+        content: "🎙 ${transcript.text}",
+        reply_to: .Some(discord.MessageId.new(job.message)),
+        allowed_mentions: .Some(quiet.clone()),
+    }) catch { e => return .Err(std.text.show(e)) }
+    let _ = said
+    if cog.settings.forward_to is .Some(to) {
+        let sent = api.create_message(to, discord.MessageOptions {
+            content: "🎙 <@${job.author}> in <#${job.channel}>: ${transcript.text} (${job.jump})",
+            allowed_mentions: .Some(quiet),
+        }) catch { e => return .Err(std.text.show(e)) }
+        let _ = sent
+    }
+    cog.store.put(Kept {
+        attachment: job.attachment,
+        message: job.message,
+        channel: job.channel.get(),
+        text: transcript.text.clone(),
+    }) catch { e => return .Err(std.text.show(e)) }
+    .Ok(())
+}
+
+/// Removes the downloaded voice note. The transcript stays; the audio does not.
+priv fn remove_audio(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("can't remove the audio at $path")
+    }
+}
+
+/// What this cog's transcriber says about one file: the one a test put in `hear`, or `hex` with the cog's
+/// settings. A `fn` value can't capture anything or call a service, so `hex` is reached outside the field.
+fn hears(cog: Cog, path: str) -> Result<Transcript, str> needs { std.sys.Process } {
+    match cog.hear {
+        // A call through a `fn` value borrows its argument, so what comes back is copied out here.
+        .Some(hear) => match hear(path.clone()) {
+            .Ok(said) => .Ok(Transcript { text: said.text.clone(), secs: said.secs }),
+            .Err(why) => .Err(why.clone()),
+        },
+        .None => transcribe_file(path, cog.settings),
+    }
+}
+
+/// Turns one file into what it said, with this cog's settings, as `run.sh voice` does.
+pub fn Cog.transcribe_file(cog: Cog, path: str) -> Result<Transcript, str> needs { std.sys.Process } {
+    hears(cog, path)
+}
+
+/// Runs what waits. The bot calls this from its tick, which is why a transcript never holds up the event
+/// thread. A failure is tried again at the next tick, [[MOST_TRIES]] times at most, and then said once.
+pub fn Cog.run_jobs(cog: Cog, api: discord.rest.Client)
+    needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let more = true
+    while more {
+        match cog.next_job() {
+            .Some(job) => match cog.run_job(api, job) {
+                .Ok(_) => (),
+                .Err(why) => {
+                    more = false
+                    if job.tries + 1 < MOST_TRIES {
+                        cog.waiting.with { mut w => w.jobs.push(Job { tries: job.tries + 1, ..job }) }
+                    } else {
+                        give_up(api, job, why)
+                    }
+                },
+            },
+            .None => more = false,
+        }
+    }
+}
+
+/// Says once that a voice note can't be transcribed, and stops trying.
+priv fn give_up(api: discord.rest.Client, job: Job, why: str) needs { discord.Io, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("a voice note in channel ${job.channel} wasn't transcribed: $why")
+    match (try api.create_message(job.channel, discord.MessageOptions {
+        content: "I couldn't transcribe that voice note.",
+        reply_to: .Some(discord.MessageId.new(job.message)),
+        allowed_mentions: .Some(discord.AllowedMentions.none()),
+    })) {
+        .Ok(_) => (),
+        .Err(e) => std.sys.Stdio.eprintln(std.text.show(e)),
+    }
 }

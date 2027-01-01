@@ -1,0 +1,131 @@
+/// The cog's command: `/t` and `/transcribe`, a voice note asked for by its link, its ID or not at all.
+namespace transcribe.events_tests
+
+/// Settings of a cog with no channel list and no forwarding.
+fn settings(json: str) -> transcribe.Settings fails { discord.Error } {
+    match transcribe.Settings.parse(json) { .Ok(s) => s, .Err(why) => fail .Config(why) }
+}
+
+/// The channel and message that [[transcribe.parse_link]] read, as numbers.
+fn pair(text: str) -> (u64, u64) fails { discord.Error } {
+    match transcribe.parse_link(text) {
+        .Ok((channel, message)) => (channel.get(), message.get()),
+        .Err(why) => fail .Config(why),
+    }
+}
+
+/// What [[transcribe.parse_link]] said instead of reading the text.
+fn refusal(text: str) -> str {
+    match transcribe.parse_link(text) { .Ok(_) => "", .Err(why) => why }
+}
+
+/// A voice note as Discord sends it: the flag, and one file the stub server answers for.
+const NOTE: str = r#"{"id":"123","channel_id":"100","guild_id":"200","author":{"id":"9"},"flags":8192,"attachments":[{"id":"10","filename":"voice-message.ogg","content_type":"audio/ogg","url":"https://cdn.test/cdn/voice.ogg"}]}"#
+
+/// The same message, with only text.
+const TEXT: str = r#"{"id":"124","channel_id":"100","guild_id":"200","author":{"id":"9"},"content":"hello"}"#
+
+/// The voice note's file is the one the stub server holds.
+fn stub_cdn() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/cdn/voice.ogg", 200, "ogg bytes")
+}
+
+/// Opens the cog in the test's folder, with this transcriber in place of `hex`, answers the command and
+/// frees it again. The cog holds the transcriber, which no closure may capture, so the handler makes its
+/// own cog from the settings and the folder.
+fn answer(ctx: discord.Context, event: transcribe.Events, dir: str, settings: transcribe.Settings,
+          hear: fn(str) -> Result<transcribe.Transcript, str>)
+    needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
+    let cog = transcribe.Cog.open(settings.clone(), dir.clone())
+    defer cog.close()
+    cog.hear = .Some(hear)
+    event.on(ctx, cog)?
+}
+
+/// What a test's transcriber hears.
+fn heard(text: str) -> Result<transcribe.Transcript, str> {
+    .Ok(transcribe.Transcript { text: text.clone(), secs: 0.4 })
+}
+
+test "a discord.com link names the channel and the message" {
+    let (channel, message) = pair("https://discord.com/channels/200/100/1588405433695998094")?
+    assert channel == 100
+    assert message == 1588405433695998094
+}
+
+test "a discordapp.com link to a direct message works too" {
+    let (channel, message) = pair("https://discordapp.com/channels/@me/100/123")?
+    assert channel == 100
+    assert message == 123
+}
+
+test "an ID alone is a message in this channel" {
+    let (channel, message) = pair("1588405433695998094")?
+    assert channel == 0
+    assert message == 1588405433695998094
+}
+
+test "other text is refused" {
+    for text in [
+        "hello",
+        "",
+        "https://example.com/channels/200/100/123",
+        "https://discord.com/channels/200/100",
+        "https://discord.com/channels/200/abc/123",
+        "https://discord.com/channels/200/100/not-a-number",
+    ] {
+        assert refusal(text).contains("message link")
+    }
+}
+
+test "/t transcribes the voice note it was given" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("events", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let said = settings("{}")?
+                    f.api().reply("GET /channels/100/messages/123", .Json(NOTE))
+                    assert f.run("/t message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("hello there") }) }? is .Handled
+                    assert f.reply().content == "🎙 hello there"
+                }
+            }
+        })?
+    }
+}
+
+test "/transcribe is the same command" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("events", { dir =>
+            provide { discord.Live } {
+                provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                    stub_cdn()
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    let said = settings("{}")?
+                    f.api().reply("GET /channels/100/messages/123", .Json(NOTE))
+                    assert f.run("/transcribe message:123") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("the words") }) }? is .Handled
+                    assert f.reply().content == "🎙 the words"
+                }
+            }
+        })?
+    }
+}
+
+test "/t says so when the message has no voice note" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("events", { dir =>
+            provide { discord.Live } {
+                let f = discord.Fake.new()?
+                defer f.close()
+                let said = settings("{}")?
+                f.api().reply("GET /channels/100/messages/124", .Json(TEXT))
+                assert f.run("/t message:124") { ctx, event => try answer(ctx, event, dir.clone(), said.clone(), { path => heard("") }) }? is .Handled
+                assert f.reply().content.contains("no voice note")
+                assert f.reply().ephemeral
+            }
+        })?
+    }
+}
