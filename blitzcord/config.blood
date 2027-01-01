@@ -8,6 +8,16 @@ pub const CONFIG: str = "config.json"
 priv const PERMISSIONS: u64 = 68608
 priv const ZONE: str = "America/Toronto"
 
+/// A cog switched on or off under `cogs` in `config.json`.
+@derive(Show)
+pub struct CogEntry {
+    pub name: str,
+    /// A missing `enabled` counts as on.
+    pub enabled: bool,
+    /// The cog's own object, as compact JSON text.
+    pub settings: str,
+}
+
 /// Showing it leaves out the token.
 @derive(Show)
 pub struct Config {
@@ -19,6 +29,8 @@ pub struct Config {
     pub timezone: str = ZONE,
     /// What the invite link asks for.
     pub permissions: u64 = PERMISSIONS,
+    /// The cogs the file switches on or off, sorted by name.
+    pub cogs: Vec<CogEntry> = [],
 }
 
 /// The file as it is written.
@@ -29,6 +41,33 @@ priv struct ConfigFile {
     status: str = "",
     timezone: str = "",
     permissions: Option<u64> = .None,
+    cogs: std.json.Value = .Null,
+}
+
+/// The cogs in the `cogs` value: each member as an entry, sorted by name.
+priv fn cog_entries(v: std.json.Value) -> Vec<CogEntry> fails { discord.Error } {
+    let out: Vec<CogEntry> = []
+    let .Object { keys, values } = v else {
+        fail .Config("cogs in $CONFIG must be an object, like {\"transcribe\": {\"enabled\": true}}")
+    }
+    for i in 0..keys.len() {
+        let name: str = keys[i].clone()
+        let member = values[i].clone()
+        if !member.is_object() {
+            fail .Config("cog $name in $CONFIG must be an object, like {\"enabled\": false}")
+        }
+        let enabled = true
+        if member.get_view("enabled") is .Some(flag) {
+            let on: Option<bool> = std.json.Value.as_bool(flag)
+            let .Some(value) = on else {
+                fail .Config("enabled for cog $name in $CONFIG must be true or false")
+            }
+            enabled = value
+        }
+        out.push(CogEntry { name, enabled, settings: member.encode() })
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
 }
 
 /// Reads the settings from the text of the file.
@@ -48,11 +87,24 @@ pub fn parse_config(text: str) -> Config fails { discord.Error } {
         if raw == 0 { fail .Config("server_id in $CONFIG isn't a server ID. Right-click the server in Discord and choose Copy Server ID") }
         server = .Some(discord.GuildId.new(raw))
     }
+    let cogs = if file.cogs.is_null() { Vec.new() } else { cog_entries(file.cogs)? }
     Config {
         token, server, status: file.status.trim(),
         timezone: if file.timezone.trim().is_empty() { ZONE } else { file.timezone.trim() },
         permissions: file.permissions ?? PERMISSIONS,
+        cogs,
     }
+}
+
+/// The cog with this name, if the file lists it.
+pub fn Config.cog(c: Config, name: str) -> Option<CogEntry> {
+    let i = 0
+    while i < c.cogs.len() {
+        let e = c.cogs.items[i]
+        if e.name == name { return .Some(e.clone()) }
+        i += 1
+    }
+    .None
 }
 
 pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { discord.Error } {

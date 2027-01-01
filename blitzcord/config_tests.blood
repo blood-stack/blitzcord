@@ -56,6 +56,47 @@ test "the status is shown, and other options are kept" {
     assert o.presence is .Some(p) && p.to_body().contains("making tea")
 }
 
+test "cog switches are read, sorted by name" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","cogs":{"zebra":{"enabled":false},"archive":{"enabled":true}}}"#)?
+    assert c.cogs.len() == 2
+    assert c.cogs.items[0].name == "archive" && c.cogs.items[0].enabled
+    assert c.cogs.items[1].name == "zebra" && !c.cogs.items[1].enabled
+}
+
+test "a cog keeps its settings as compact JSON" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","cogs":{"transcribe":{"enabled":true,"model":"small"}}}"#)?
+    assert c.cogs.len() == 1
+    assert c.cogs.items[0].settings.contains("\"model\":\"small\"")
+}
+
+test "a config without cogs has none" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token"}"#)?
+    assert c.cogs.len() == 0
+    assert c.cog("transcribe") is .None
+}
+
+test "a cog is found by name" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","cogs":{"transcribe":{"enabled":true}}}"#)?
+    assert c.cog("transcribe") is .Some(e) && e.enabled
+    assert c.cog("nope") is .None
+}
+
+test "a cog with no enabled switch is on" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","cogs":{"transcribe":{}}}"#)?
+    assert c.cog("transcribe") is .Some(e) && e.enabled
+}
+
+test "cogs that aren't an object are refused by name" {
+    assert refusal(r#"{"token":"MQ.fake.token","cogs":[]}"#).contains("cogs")
+}
+
+test "cogs never bring the token into the shown config" {
+    let c = blitzcord.parse_config(r#"{"token":"MQ.fake.token","cogs":{"transcribe":{"model":"small"}}}"#)?
+    let said = std.text.show(c)
+    assert said.contains("transcribe")
+    assert !said.contains("fake")
+}
+
 test "a missing file names the setup script" {
     provide { std.sys.MemFs } {
         assert (try blitzcord.load_config("config.json")) is .Err(e) && std.text.show(e).contains("Run scripts/setup.sh")
