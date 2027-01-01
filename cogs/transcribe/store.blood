@@ -1,0 +1,65 @@
+/// Transcripts the cog already posted, so a voice note is not posted twice.
+namespace transcribe
+
+/// One transcript that was posted, kept by the attachment it was made from.
+@derive(Eq, Show, std.Json)
+pub struct Kept {
+    /// The voice note's attachment id.
+    pub attachment: u64,
+    /// The message the voice note came in.
+    pub message: u64,
+    /// The channel of that message.
+    pub channel: u64,
+    /// What the note said.
+    pub text: str,
+}
+
+/// The kept transcripts, and the file that keeps them. [[Store.has]] answers from what [[Store.open]] read,
+/// and [[Store.put]] re-reads and rewrites the file, so a transcript is there again after a restart.
+pub struct Store { priv path: str, priv kept: Vec<Kept>, priv damage: Option<str> }
+
+/// Reads the file. Without one nothing is kept. A damaged file is not an error here, because it must never
+/// be replaced: the reason is kept and [[Store.put]] fails with it.
+pub fn Store.open(path: str) -> Store needs { std.sys.Fs } {
+    match load(path) {
+        .Ok(kept) => Store { path: path.clone(), kept, damage: .None },
+        .Err(why) => Store { path: path.clone(), kept: [], damage: .Some(why) },
+    }
+}
+
+/// Whether this attachment was kept. Nothing is kept for a damaged file.
+pub fn Store.has(s: Store, id: u64) -> bool {
+    for k in s.kept { if k.attachment == id { return true } }
+    false
+}
+
+/// Keeps this transcript, unless the same attachment is already kept. Fails on a damaged file instead of
+/// replacing it, and then nothing was kept.
+pub fn Store.put(s: Store, entry: Kept) needs { std.sys.Fs } fails { discord.Error } {
+    if s.damage is .Some(why) { fail .Config(why.clone()) }
+    let kept = match load(s.path) {
+        .Ok(kept) => kept,
+        .Err(why) => fail .Config(why),
+    }
+    for k in kept { if k.attachment == entry.attachment { return } }
+    let next = kept.clone()
+    next.push(entry.clone())
+    save(s.path, next)?
+}
+
+/// The kept transcripts in the file, or none when there is no file yet. A file that can't be read or
+/// decoded is an error, because starting empty would lose what is in it at the next save.
+priv fn load(path: str) -> Result<Vec<Kept>, str> needs { std.sys.Fs } {
+    if path.is_empty() { return .Ok([]) }
+    let there = std.sys.Fs.exists(path) catch { _ => return .Err("Can't read $path") }
+    if !there { return .Ok([]) }
+    let text = std.sys.Fs.read_text(path) catch { _ => return .Err("Can't read $path") }
+    let kept: Vec<Kept> = std.json.decode(text) catch { _ => return .Err("$path is damaged. Repair it, or move it away to start again") }
+    .Ok(kept)
+}
+
+priv fn save(path: str, kept: Vec<Kept>) needs { std.sys.Fs } fails { discord.Error } {
+    if path.is_empty() { return }
+    // Replaces the file in one step, and makes a new one readable by its owner only.
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(kept))) catch { e => fail .Config("Can't save $path: ${e.kind}") }
+}

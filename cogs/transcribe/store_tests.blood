@@ -1,0 +1,76 @@
+namespace transcribe.store_tests
+
+/// The transcript a voice note turns into, with numbers made up so each case is easy to read.
+fn one(attachment: u64, text: str) -> transcribe.Kept {
+    transcribe.Kept { attachment, message: attachment + 1, channel: 7, text: text.clone() }
+}
+
+test "an empty store has nothing" {
+    provide { std.sys.MemFs } {
+        let store = transcribe.Store.open("transcripts.json")
+        assert !store.has(1)
+        assert !store.has(0)
+    }
+}
+
+test "a kept transcript is there again after a restart" {
+    provide { std.sys.MemFs } {
+        let first = transcribe.Store.open("transcripts.json")
+        first.put(one(11, "ask not what your country can do for you"))?
+        first.put(one(12, "and so my fellow Americans"))?
+        let again = transcribe.Store.open("transcripts.json")
+        assert again.has(11)
+        assert again.has(12)
+        assert !again.has(13)
+    }
+}
+
+test "the kept text is in the file as JSON" {
+    provide { std.sys.MemFs } {
+        let store = transcribe.Store.open("transcripts.json")
+        store.put(one(21, "🎙 hi \" there"))?
+        let back: Vec<transcribe.Kept> = std.json.decode(std.sys.Fs.read_text("transcripts.json")?)?
+        assert back.len() == 1
+        assert back[0].attachment == 21
+        assert back[0].message == 22
+        assert back[0].channel == 7
+        assert back[0].text == "🎙 hi \" there"
+    }
+}
+
+test "the same attachment is kept once" {
+    provide { std.sys.MemFs } {
+        let store = transcribe.Store.open("transcripts.json")
+        store.put(one(5, "one"))?
+        store.put(one(5, "two"))?
+        let back: Vec<transcribe.Kept> = std.json.decode(std.sys.Fs.read_text("transcripts.json")?)?
+        assert back.len() == 1
+        assert back[0].text == "one"
+    }
+}
+
+test "a damaged file is refused and left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("transcripts.json", "[{\"attachment\":")?
+        let store = transcribe.Store.open("transcripts.json")
+        assert !store.has(1)
+        match (try store.put(one(1, "x"))) {
+            .Ok(_) => assert false,
+            .Err(e) => assert std.text.show(e).contains("damaged"),
+        }
+        // The bytes are still there: a damaged file is never replaced.
+        assert std.sys.Fs.read_text("transcripts.json")? == "[{\"attachment\":"
+    }
+}
+
+test "a new kept file is readable by its owner only" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let path = t.join("transcripts.json")?
+        let store = transcribe.Store.open(path)
+        store.put(one(9, "hi"))?
+        let st = std.sys.Fs.lstat(path)?
+        assert (st.mode & 0o777) == 0o600
+    }
+}
