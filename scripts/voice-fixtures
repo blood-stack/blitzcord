@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# Fetch the voice notes of one Discord channel into voice-cache/fixtures.
+# The audio stays local (gitignored); prove them offline afterwards with:
+#   scripts/voice-fixtures CHANNEL_ID --after MESSAGE_ID
+#   scripts/run.sh voice voice-cache/fixtures
+#
+# The bot token is read from config.json (or $BLITZCORD_CONFIG) and never printed.
+# Exit codes: 0 ok; 2 usage error; 3 missing or invalid token; 4 network/API/download
+# error; 5 no voice notes found; 6 local I/O or missing tool.
+set -euo pipefail
+
+prog=scripts/voice-fixtures
+API_BASE="https://discord.com/api/v10"
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+config=${BLITZCORD_CONFIG:-$ROOT/config.json}
+cache_dir=$ROOT/voice-cache
+fixtures=$cache_dir/fixtures
+
+EX_OK=0
+EX_USAGE=2
+EX_TOKEN=3
+EX_API=4
+EX_EMPTY=5
+EX_IO=6
+
+usage() {
+  cat <<HELP
+usage: $prog CHANNEL_ID [--after MESSAGE_ID] [--limit N] [--dry-run]
+
+Download the voice notes (audio attachments) of a Discord channel into
+voice-cache/fixtures/<message-id>.ogg, so they can be transcribed offline with:
+  scripts/run.sh voice voice-cache/fixtures
+
+Arguments:
+  CHANNEL_ID          numeric channel ID to read
+  --after MESSAGE_ID  only messages newer than this message ID (use 0 for the beginning)
+  --limit N           maximum messages to scan (default: 100, 100 per API page)
+  --dry-run           list what would be downloaded, writing nothing
+  -h, --help          show this help and exit
+
+Configuration:
+  Reads the bot token from config.json (key: "token"), or from the file named by
+  BLITZCORD_CONFIG. The token is never printed. New files are skipped on rerun.
+  voice-cache/ and voice-cache/fixtures/ are created with mode 700.
+
+Exit codes:
+  0 success   2 usage error   3 missing/invalid token
+  4 network/API/download error   5 no voice notes found   6 local I/O or missing tool
+
+Examples:
+  $prog 123456789012345678 --after 123456789012345679
+  $prog 123456789012345678 --limit 200 --dry-run
+HELP
+}
+
+usage_error() {
+  echo "$prog: $1" >&2
+  echo "Try '$prog --help' for usage." >&2
+  exit "$EX_USAGE"
+}
+
+die() {
+  local code=$1
+  shift
+  echo "$prog: $*" >&2
+  exit "$code"
+}
+
+warn() {
+  echo "$prog: warning: $*" >&2
+}
+
+dry_run=0
+channel=''
+after=''
+limit=100
+
+while (($#)); do
+  case "$1" in
+    -h|--help)
+      usage
+      exit "$EX_OK"
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    --after)
+      (($# >= 2)) || usage_error "--after needs a MESSAGE_ID"
+      after=$2
+      shift 2
+      ;;
+    --after=*)
+      after=${1#*=}
+      shift
+      ;;
+    --limit)
+      (($# >= 2)) || usage_error "--limit needs a number of messages"
+      limit=$2
+      shift 2
+      ;;
+    --limit=*)
+      limit=${1#*=}
+      shift
+      ;;
+    --)
+      shift
+      while (($#)); do
+        [[ -z $channel ]] || usage_error "unexpected argument: $1"
+        channel=$1
+        shift
+      done
+      ;;
+    -?*)
+      usage_error "unknown option: $1"
+      ;;
+    *)
+      [[ -z $channel ]] || usage_error "unexpected argument: $1"
+      channel=$1
+      shift
+      ;;
+  esac
+done
+
+[[ -n $channel ]] || usage_error "CHANNEL_ID is required"
+[[ $channel =~ ^[0-9]+$ ]] || usage_error "CHANNEL_ID must be a numeric Discord ID, got: $channel"
+if [[ -n $after && ! $after =~ ^[0-9]+$ ]]; then
+  usage_error "--after must be a numeric Discord message ID, got: $after"
+fi
+[[ $limit =~ ^[1-9][0-9]*$ ]] || usage_error "--limit must be a positive integer, got: $limit"
+
+for cmd in curl jq stat; do
+  command -v "$cmd" >/dev/null 2>&1 || die "$EX_IO" "missing required command '$cmd'; install it and retry"
+done
+
+umask 077
+TOKEN=''
+if [[ ! -e $config ]]; then
+  die "$EX_TOKEN" "no config file at $config; create config.json with a \"token\" field (scripts/setup.sh) and retry"
+fi
+if [[ ! -r $config ]]; then
+  die "$EX_TOKEN" "cannot read config file at $config"
+fi
+if ! jq -e 'type == "object"' "$config" >/dev/null 2>&1; then
+  die "$EX_TOKEN" "config at $config is not a JSON object; fix it with scripts/setup.sh and retry"
+fi
+TOKEN=$(jq -r 'if (.token | type) == "string" then .token else "" end' "$config" 2>/dev/null) || TOKEN=''
+if [[ -z $TOKEN ]]; then
+  die "$EX_TOKEN" "config at $config has no \"token\" string; set it with scripts/setup.sh and retry"
+fi
+if [[ $TOKEN =~ [[:space:]] ]]; then
+  die "$EX_TOKEN" "config at $config has a malformed token; reset it with scripts/setup.sh and retry"
+fi
+
+redact() {
+  local text=${1-}
+  text=${text//"$TOKEN"/[REDACTED]}
+  printf '%s' "$text"
+}
+
+check_cache_permissions() {
+  if [[ -d $cache_dir ]]; then
+    local mode
+    mode=$(stat -c '%a' -- "$cache_dir" 2>/dev/null || true)
+    if [[ -n $mode && $mode != 700 ]]; then
+      warn "voice-cache has mode $mode, expected 700; run: chmod 700 voice-cache"
+    fi
+  fi
+}
+check_cache_permissions
+
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/blitzcord-voice-fixtures.XXXXXX")
+header_file=$tmpdir/auth.header
+body_file=$tmpdir/response.json
+err_file=$tmpdir/curl.err
+dl_file=$tmpdir/download.ogg
+new_entries_file=$tmpdir/index.jsonl
+: >"$new_entries_file"
+cleanup() {
+  rm -rf -- "$tmpdir"
+}
+trap cleanup EXIT
+printf 'Authorization: Bot %s\n' "$TOKEN" >"$header_file"
+
+api_get() { # URL: fetch into $body_file; return EX_API on failure
+  local url=$1 code rc msg err
+  : >"$body_file"
+  : >"$err_file"
+  rc=0
+  code=$(curl --silent --show-error --max-time 30 \
+    --header "@$header_file" \
+    --output "$body_file" \
+    --write-out '%{http_code}' \
+    "$url" 2>"$err_file") || rc=$?
+  if ((rc != 0)); then
+    err=$(redact "$(cat "$err_file")")
+    echo "$prog: network error contacting Discord: ${err:-curl exited $rc}" >&2
+    return "$EX_API"
+  fi
+  if [[ $code != 200 ]]; then
+    msg=$(jq -r '.message // empty' "$body_file" 2>/dev/null || true)
+    msg=$(redact "$msg")
+    echo "$prog: Discord API returned HTTP $code${msg:+: $msg}" >&2
+    return "$EX_API"
+  fi
+  return 0
+}
+
+fetch_page() { # MODE(after|before|latest) CURSOR PAGE_LIMIT
+  local mode=$1 cursor=$2 page_limit=$3 query url
+  query="limit=$page_limit"
+  if [[ $mode == after ]]; then
+    query+="&after=$cursor"
+  elif [[ $mode == before ]]; then
+    query+="&before=$cursor"
+  fi
+  url="$API_BASE/channels/$channel/messages?$query"
+  api_get "$url" || exit "$EX_API"
+  if ! jq -e 'type == "array"' "$body_file" >/dev/null 2>&1; then
+    die "$EX_API" "Discord returned a response that is not a message list"
+  fi
+}
+
+ensure_cache_dirs() {
+  mkdir -p -- "$fixtures" || die "$EX_IO" "cannot create $fixtures"
+  chmod 700 -- "$fixtures" || die "$EX_IO" "cannot set mode 700 on $fixtures"
+}
+
+download_file() { # URL DEST
+  local url=$1 dest=$2 code rc msg err
+  if [[ $url != https://* ]]; then
+    echo "$prog: refusing attachment URL that is not https" >&2
+    return "$EX_API"
+  fi
+  rm -f -- "$dl_file"
+  : >"$err_file"
+  rc=0
+  code=$(curl --silent --show-error --max-time 120 \
+    --output "$dl_file" \
+    --write-out '%{http_code}' \
+    "$url" 2>"$err_file") || rc=$?
+  if ((rc != 0)); then
+    err=$(redact "$(cat "$err_file")")
+    echo "$prog: download error: ${err:-curl exited $rc}" >&2
+    return "$EX_API"
+  fi
+  if [[ $code != 200 ]]; then
+    msg=$(redact "$(head -c 200 "$dl_file" 2>/dev/null || true)")
+    echo "$prog: attachment download returned HTTP $code${msg:+: $msg}" >&2
+    return "$EX_API"
+  fi
+  if [[ ! -s $dl_file ]]; then
+    echo "$prog: attachment download was empty" >&2
+    return "$EX_API"
+  fi
+  mv -f -- "$dl_file" "$dest" || return "$EX_IO"
+  chmod 600 -- "$dest" || true
+  return 0
+}
+
+update_index() {
+  [[ -s $new_entries_file ]] || return 0
+  local index=$fixtures/index.json tmp_index=$tmpdir/index.json
+  if [[ -f $index ]]; then
+    if ! jq -e 'type == "array"' "$index" >/dev/null 2>&1; then
+      warn "leaving $index alone because it is not a JSON array"
+      return 0
+    fi
+    if ! jq --slurpfile new "$new_entries_file" '. + $new | unique_by(.file) | sort_by(.file)' \
+      "$index" >"$tmp_index" 2>/dev/null; then
+      warn "could not update $index"
+      return 0
+    fi
+  else
+    if ! jq -s 'unique_by(.file) | sort_by(.file)' "$new_entries_file" >"$tmp_index" 2>/dev/null; then
+      warn "could not write $index"
+      return 0
+    fi
+  fi
+  mv -f -- "$tmp_index" "$index" || {
+    warn "could not write $index"
+    return 0
+  }
+  chmod 600 -- "$index" || true
+  return 0
+}
+
+seen=0
+found=0
+saved=0
+skipped=0
+failures=0
+would_download=0
+would_skip=0
+first_page=1
+after_cursor=$after
+before_cursor=''
+declare -A seen_att=()
+declare -A used_dest=()
+
+while ((seen < limit)); do
+  page_limit=$((limit - seen))
+  ((page_limit > 100)) && page_limit=100
+  if [[ -n $after ]]; then
+    fetch_page after "$after_cursor" "$page_limit"
+  elif ((first_page)); then
+    fetch_page latest '' "$page_limit"
+  else
+    fetch_page before "$before_cursor" "$page_limit"
+  fi
+
+  count=$(jq 'length' "$body_file")
+  ((count > 0)) || break
+
+  if ! rows=$(jq -r '
+    def has_voice: (((((.flags // 0) / 8192) | floor) % 2) == 1);
+    [ .[] as $m
+      | ( (($m.attachments // []) | map({ msg: $m, att: ., voice: ($m | has_voice) }))
+          + (($m.message_snapshots // [])
+              | map(.message as $sm
+                  | (($sm.attachments // [])
+                      | map({ msg: $m, att: ., voice: (($sm | has_voice) or ($m | has_voice)) })))
+              | add // []) )
+      | .[]
+      | select((((.att.content_type // "") | startswith("audio/"))) or .voice)
+      | select((.att.url // "") != "")
+      | [ (.msg.id // ""),
+          (.att.id // ""),
+          ((.att.size // 0) | tostring),
+          (if .att.duration_secs == null then "" else (.att.duration_secs | tostring) end),
+          .att.url ]
+      | @tsv
+    ] | .[]' "$body_file" 2>/dev/null); then
+    die "$EX_API" "could not read voice attachments from the Discord response"
+  fi
+
+  while IFS=$'\t' read -r msg_id att_id size duration url; do
+    [[ -n ${msg_id:-} || -n ${url:-} ]] || continue
+    [[ $msg_id =~ ^[0-9]+$ ]] || {
+      warn "skipping a voice attachment without a numeric message ID"
+      continue
+    }
+    if [[ -z ${att_id:-} ]]; then
+      att_id=unknown
+    fi
+    dedup_key=$att_id
+    if [[ $att_id == unknown ]]; then
+      dedup_key="$msg_id:$url"
+    fi
+    if [[ -n ${seen_att[$dedup_key]:-} ]]; then
+      continue
+    fi
+    seen_att[$dedup_key]=1
+
+    base=$msg_id
+    if [[ -n ${used_dest[$base]:-} ]]; then
+      base="$msg_id-$att_id"
+    fi
+    used_dest[$base]=1
+    dest_rel="voice-cache/fixtures/$base.ogg"
+    dest="$fixtures/$base.ogg"
+    found=$((found + 1))
+
+    if [[ ! $size =~ ^[0-9]+$ ]]; then
+      size=0
+    fi
+
+    if ((dry_run)); then
+      if [[ -e $dest ]]; then
+        echo "would skip $dest_rel (exists)"
+        would_skip=$((would_skip + 1))
+      else
+        echo "would download $dest_rel ($size bytes, attachment $att_id) <- $(redact "$url")"
+        would_download=$((would_download + 1))
+      fi
+      continue
+    fi
+
+    if [[ -e $dest ]]; then
+      echo "skip $dest_rel (exists)"
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    ensure_cache_dirs
+    if ! download_file "$url" "$dest"; then
+      failures=$((failures + 1))
+      continue
+    fi
+    echo "saved $dest_rel ($size bytes)"
+    saved=$((saved + 1))
+
+    if [[ $duration =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+      duration_json=$duration
+    else
+      duration_json=null
+    fi
+    jq -nc --arg file "$base.ogg" --arg attachment "$att_id" \
+      --argjson size "$size" --argjson duration "$duration_json" \
+      '{file: $file, attachment: $attachment, size: $size, duration: $duration}' \
+      >>"$new_entries_file"
+  done <<<"$rows"
+
+  seen=$((seen + count))
+
+  if [[ -n $after ]]; then
+    next=$(jq -r '[.[].id] | sort_by([length, .]) | last // empty' "$body_file")
+    [[ -n $next && $next != "$after_cursor" ]] || break
+    after_cursor=$next
+  else
+    next=$(jq -r '[.[].id] | sort_by([length, .]) | first // empty' "$body_file")
+    [[ -n $next && $next != "$before_cursor" ]] || break
+    before_cursor=$next
+    first_page=0
+  fi
+  ((count < page_limit)) && break
+done
+
+if ((dry_run)); then
+  if ((found == 0)); then
+    die "$EX_EMPTY" "no voice notes found in channel $channel"
+  fi
+  echo "would download $would_download, would skip $would_skip voice notes (dry run)"
+  exit "$EX_OK"
+fi
+
+if ((found == 0)); then
+  die "$EX_EMPTY" "no voice notes found in channel $channel"
+fi
+
+update_index
+
+if ((failures > 0)); then
+  echo "$prog: $failures voice note download(s) failed" >&2
+  exit "$EX_API"
+fi
+
+echo "saved $saved voice notes"
+if ((skipped > 0)); then
+  echo "skipped $skipped existing voice notes"
+fi
