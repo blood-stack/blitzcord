@@ -29,7 +29,7 @@ struct Remind {
 }
 
 /// Say which cogs are on
-@derive(discord.SlashCommand)
+@derive(Copy, discord.SlashCommand)
 struct Cogs {}
 
 @derive(discord.Events)
@@ -113,7 +113,7 @@ fn open_memory(path: str) -> Memory needs { std.sys.Fs, std.sys.Stdio } fails { 
     Memory {
         reminders: Reminders.open(path)?,
         zone,
-        transcribe: open_cog(cogs.clone(), VOICE_CACHE),
+        transcribe: open_cog(cogs, VOICE_CACHE),
         queue: transcribe.Queue.new(),
         cogs,
     }
@@ -129,8 +129,8 @@ fn listed_cogs() -> Vec<blitzcord.CogEntry> needs { std.sys.Fs } {
 fn open_cog(cogs: Vec<blitzcord.CogEntry>, home: str) -> Option<transcribe.Cog> needs { std.sys.Fs, std.sys.Stdio } {
     for entry in cogs {
         if entry.name != "transcribe" || !entry.enabled { continue }
-        match transcribe.Settings.parse(entry.settings.clone()) {
-            .Ok(settings) => return .Some(transcribe.Cog.open(settings, home.clone())),
+        match transcribe.Settings.parse(entry.settings) {
+            .Ok(settings) => return .Some(transcribe.Cog.open(settings, home)),
             .Err(why) => {
                 std.sys.Stdio.eprintln(why)
                 return .None
@@ -151,7 +151,7 @@ fn close_memory(move memory: Memory) {
 /// each file's name, the seconds it took and its text. Needs no `config.json` and no token.
 fn voice(cog: transcribe.Cog) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let dir = std.sys.Env.arg(1) ?? "."
-    let files = match blitzcord.voice_files(dir.clone()) {
+    let files = match blitzcord.voice_files(dir) {
         .Ok(files) => files,
         .Err(why) => {
             std.sys.Stdio.eprintln(why)

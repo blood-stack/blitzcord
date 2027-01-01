@@ -16,7 +16,7 @@ test "a 200 writes the file it downloaded" {
             let to: str = std.path.join(dir, "note.ogg")
             provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
                 http.ClientStubCtrl.on_get("/cdn/voice-message.ogg", 200, "voice bytes")
-                let done = transcribe.download("https://cdn.test/cdn/voice-message.ogg", to.clone(), 1_000)
+                let done = transcribe.download("https://cdn.test/cdn/voice-message.ogg", to, 1_000)
                 assert done.is_ok()
                 assert http.ClientStubCtrl.request_count() == 1
                 assert std.sys.Fs.read_text(to)? == "voice bytes"
@@ -31,7 +31,7 @@ test "the download is one GET with a 60 second ceiling" {
             let to: str = std.path.join(dir, "note.ogg")
             provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
                 http.ClientStubCtrl.on_get("/cdn/voice-message.ogg", 200, "voice bytes")
-                assert transcribe.download("https://cdn.test/cdn/voice-message.ogg", to.clone(), 1_000).is_ok()
+                assert transcribe.download("https://cdn.test/cdn/voice-message.ogg", to, 1_000).is_ok()
                 let sent = http.ClientStubCtrl.requests()
                 assert sent.len() == 1
                 assert sent[0].method == .Get
@@ -48,9 +48,9 @@ test "a 404 is an error that names the status, and no file is written" {
             let to: str = std.path.join(dir, "note.ogg")
             provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
                 http.ClientStubCtrl.on_get("/cdn/expired.ogg", 404, "no such attachment")
-                let said = reason(transcribe.download("https://cdn.test/cdn/expired.ogg", to.clone(), 1_000))
+                let said = reason(transcribe.download("https://cdn.test/cdn/expired.ogg", to, 1_000))
                 assert said.contains("404")
-                assert !(std.sys.Fs.exists(to) catch { _ => false })
+                assert !(std.sys.Fs.exists(to) catch { std.sys.IoError { .. } => false })
             }
         })?
     }
@@ -62,9 +62,9 @@ test "a body over the limit is an error, and no file is written" {
             let to: str = std.path.join(dir, "note.ogg")
             provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
                 http.ClientStubCtrl.on_get("/cdn/long.ogg", 200, "0123456789")
-                let said = reason(transcribe.download("https://cdn.test/cdn/long.ogg", to.clone(), 5))
+                let said = reason(transcribe.download("https://cdn.test/cdn/long.ogg", to, 5))
                 assert said.contains("limit")
-                assert !(std.sys.Fs.exists(to) catch { _ => false })
+                assert !(std.sys.Fs.exists(to) catch { std.sys.IoError { .. } => false })
             }
         })?
     }
@@ -76,9 +76,9 @@ test "a connection that breaks is an error, and no file is written" {
             let to: str = std.path.join(dir, "note.ogg")
             provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
                 http.ClientStubCtrl.on_error(.Get, .Exact { path: "/cdn/cut.ogg" }, http.RequestError.Transport { detail: "the connection closed" })
-                let said = reason(transcribe.download("https://cdn.test/cdn/cut.ogg", to.clone(), 1_000))
+                let said = reason(transcribe.download("https://cdn.test/cdn/cut.ogg", to, 1_000))
                 assert said.contains("the connection closed")
-                assert !(std.sys.Fs.exists(to) catch { _ => false })
+                assert !(std.sys.Fs.exists(to) catch { std.sys.IoError { .. } => false })
             }
         })?
     }

@@ -12,7 +12,7 @@ const SAYS_HELLO: str = r#"{"version":6,"status":"transcript","text":"hello ther
 /// --json FILE` does. It ignores the arguments, so it answers for any file.
 fn stand_in(path: str, reply: str, code: u64) -> str needs { std.sys.Fs } fails { discord.Error } {
     let script = "#!/bin/sh\nprintf '%s' '$reply'\nexit $code\n"
-    write_script(path.clone(), script) catch {
+    write_script(path, script) catch {
         e => fail .Config("can't write $path: ${e.kind}"),
     }
     path.clone()
@@ -39,7 +39,7 @@ fn listed(on: bool) -> Vec<blitzcord.CogEntry> {
 /// transcribe cog with the program `hear` (`""` for `hex`) when the list has it on.
 fn memory(path: str, home: str, cogs: Vec<blitzcord.CogEntry>, hear: str) -> bot.Memory
     needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
-    let cog = match bot.open_cog(cogs.clone(), home.clone()) {
+    let cog = match bot.open_cog(cogs, home) {
         .Some(c) => {
             c.hear = hear.clone()
             Option<transcribe.Cog>.Some(c)
@@ -57,7 +57,7 @@ fn memory(path: str, home: str, cogs: Vec<blitzcord.CogEntry>, hear: str) -> bot
 
 /// A memory with no cogs and no reminder file.
 fn bare() -> bot.Memory needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
-    memory("".clone(), "".clone(), [], "".clone())?
+    memory("", "", [], "")?
 }
 
 /// What the bot says to this, typed or written by the person with the ID 500, and what it then remembers.
@@ -165,7 +165,7 @@ test "a voice note reaches the transcribe cog" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let mem = memory("".clone(), dir.clone(), listed(true), "".clone())?
+                let mem = memory("", dir, listed(true), "")?
                 defer bot.close_memory(mem)
                 f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
                 assert mem.transcribe is .Some(cog) && mem.queue.waiting() == 1
@@ -182,12 +182,12 @@ test "a voice note is left alone while the cog is off" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let mem = memory("".clone(), dir.clone(), listed(false), "".clone())?
+                let mem = memory("", dir, listed(false), "")?
                 defer bot.close_memory(mem)
                 assert mem.transcribe is .None
                 f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
                 assert f.sent().is_empty()
-                assert !transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json")).has(10)
+                assert !transcribe.Store.open(std.path.join(dir, "transcripts.json")).has(10)
             }
         })?
     }
@@ -201,15 +201,15 @@ test "the tick transcribes a waiting voice note" {
                     stub_cdn()
                     let f = discord.Fake.new()?
                     defer f.close()
-                    let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
-                    let mem = memory("".clone(), dir.clone(), listed(true), said.clone())?
+                    let said = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
+                    let mem = memory("", dir, listed(true), said)?
                     defer bot.close_memory(mem)
                     f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
                     assert f.sent().is_empty()
                     let ctx = f.context()
                     bot.work(mem, ctx.api())
                     assert f.reply().content == "🎙 hello there"
-                    let kept = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                    let kept = transcribe.Store.open(std.path.join(dir, "transcripts.json"))
                     assert kept.has(10)
                     
                 }
@@ -219,7 +219,7 @@ test "the tick transcribes a waiting voice note" {
 }
 
 /// What `run.sh voice DIR` prints and returns, with this cog and this folder.
-fn voiced(cog: transcribe.Cog, dir: str) -> (u8, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn voiced(cog: transcribe.Cog, dir: str) -> (u8, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("voice")
         std.sys.Env.Test.push_arg(dir)
@@ -231,19 +231,19 @@ fn voiced(cog: transcribe.Cog, dir: str) -> (u8, str) needs { std.sys.Clock, std
 test "run.sh voice reads every ogg in name order, and exits 0 when all have text" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("bot-voice-mode", { dir =>
-            std.sys.Fs.write(std.path.join(dir.clone(), "b.ogg"), std.bytes.of_str("one"))?
-            std.sys.Fs.write(std.path.join(dir.clone(), "a.ogg"), std.bytes.of_str("two"))?
-            std.sys.Fs.write(std.path.join(dir.clone(), "notes.txt"), std.bytes.of_str("ignored"))?
-            let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
-            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir.clone())
+            std.sys.Fs.write(std.path.join(dir, "b.ogg"), std.bytes.of_str("one"))?
+            std.sys.Fs.write(std.path.join(dir, "a.ogg"), std.bytes.of_str("two"))?
+            std.sys.Fs.write(std.path.join(dir, "notes.txt"), std.bytes.of_str("ignored"))?
+            let said = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
+            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir)
             cog.hear = said.clone()
-            let (code, shown) = voiced(cog, dir.clone())
+            let (code, shown) = voiced(cog, dir)
             assert code == 0
             assert shown.contains("a.ogg\t") && shown.contains("hello there")
             assert shown.contains("b.ogg\t")
             assert !shown.contains("notes.txt")
-            let first = std.text.find(shown, "a.ogg\t") catch { _ => 9_999_999 }
-            let second = std.text.find(shown, "b.ogg\t") catch { _ => 9_999_999 }
+            let first = std.text.find(shown, "a.ogg\t") catch { NotFound => 9_999_999 }
+            let second = std.text.find(shown, "b.ogg\t") catch { NotFound => 9_999_999 }
             assert first < second
         })?
     }
@@ -252,10 +252,10 @@ test "run.sh voice reads every ogg in name order, and exits 0 when all have text
 test "run.sh voice names a folder it cannot find" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("bot-voice-missing", { dir =>
-            let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
-            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir.clone())
+            let said = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
+            let cog = transcribe.Cog.open(transcribe.Settings { forward_to: .None }, dir)
             cog.hear = said.clone()
-            let (code, shown) = voiced(cog, std.path.join(dir.clone(), "nope"))
+            let (code, shown) = voiced(cog, std.path.join(dir, "nope"))
             assert code == 1
             assert shown.contains("no such folder")
         })?
@@ -272,7 +272,7 @@ test "cogs lists each cog as it is switched" {
                     blitzcord.CogEntry { name: "notes", enabled: false, settings: "{}" },
                     blitzcord.CogEntry { name: "transcribe", enabled: true, settings: "{}" },
                 ]
-                let mem = memory("".clone(), dir.clone(), cogs, "".clone())?
+                let mem = memory("", dir, cogs, "")?
                 defer bot.close_memory(mem)
                 f.run("/cogs") { ctx, event => try bot.on_event(ctx, event, mem) }?
                 assert f.reply().content.contains("transcribe on")
@@ -289,7 +289,7 @@ test "a mention is answered while the transcribe cog is on" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let mem = memory("".clone(), dir.clone(), listed(true), "".clone())?
+                let mem = memory("", dir, listed(true), "")?
                 defer bot.close_memory(mem)
                 f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, mem) }
                 assert f.reply().content.contains("Try `/r`")

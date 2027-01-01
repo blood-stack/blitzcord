@@ -69,7 +69,7 @@ pub fn start_with_voice<A: discord.Events, E: std.Show>(
 /// Returns 0 only when every file gave text; a folder it cannot read is named and returns 1.
 priv fn voice(transcribe: (str) -> Result<str, str>) -> u8 needs { Io } {
     let dir = std.sys.Env.arg(1) ?? "."
-    let files = match voice_files(dir.clone()) {
+    let files = match voice_files(dir) {
         .Ok(files) => files,
         .Err(why) => {
             std.sys.Stdio.eprintln(why)
@@ -80,7 +80,7 @@ priv fn voice(transcribe: (str) -> Result<str, str>) -> u8 needs { Io } {
     for name in files {
         let since = std.sys.Clock.now()
         let heard = transcribe("$dir/$name")
-        if !voice_said(name.clone(), since, heard) { all = false }
+        if !voice_said(name, since, heard) { all = false }
     }
     if all { 0 } else { 1 }
 }

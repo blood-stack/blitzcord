@@ -57,7 +57,7 @@ pub fn transcribe_file(path: str, s: Settings) -> Result<Transcript, str> needs 
 /// Runs `program transcribe --json` on `path`, as [[transcribe_file]] runs `hex`: any program that
 /// answers the same way, which is how a test stands one in.
 pub fn transcribe_with(program: str, path: str, s: Settings) -> Result<Transcript, str> needs { std.sys.Process } {
-    let cmd = std.sys.command(program.clone())
+    let cmd = std.sys.command(program)
     cmd.args = ["transcribe", "--json", path.clone()]
     if !s.model.is_empty() {
         cmd.args.push("--model")
@@ -69,7 +69,7 @@ pub fn transcribe_with(program: str, path: str, s: Settings) -> Result<Transcrip
     }
     cmd.timeout_ns = s.timeout_ms * 1_000_000
     let out = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output: e } => return .Err(said_by(program.clone(), e)),
+        std.sys.Nonzero { output: e } => return .Err(said_by(program, e)),
         std.sys.IoError { kind: .TimedOut, .. } => return .Err("$program took longer than ${s.timeout_ms} ms"),
         std.sys.IoError { .. } => return .Err("can't run $program: is it on PATH?"),
     }

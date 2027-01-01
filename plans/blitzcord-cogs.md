@@ -392,9 +392,10 @@ Context; neither is repeated here. The compiled prompt is [prompts/blitzcord-cog
 - [x] `cog-hex` (`beff65a`, `PASS cogs/transcribe/hex.blood 4 tests`). `hex --json` prints its error JSON on stdout, not stderr.
 - [x] `cog-download` (`d639dc9`, `PASS cogs/transcribe/download.blood 5 tests`)
 - [x] `cog-store` (`b265e40`, `PASS cogs/transcribe/store.blood 6 tests`). `Store.put` fails `discord.Error`, not `str`; mode 600 comes from `std.sys.Fs.write`. `Store.has` answers from what `Store.open` read, so a keep is not visible to `has` in the same process until reopen.
-- [ ] `cog-flow`
-- [ ] `cog-wire`
+- [x] `cog-flow` (`6d6e817`, `PASS cogs/transcribe/events.blood 7 tests`). `fork` cannot take a job (`discord.rest.Client` has no `Clone`); jobs run from `tick`.
+- [x] `cog-wire` (`3077010`, `PASS bot/main.blood 13 tests`, after refactor `9aaf975`). Three Blood limits forced a different shape: a `fn` field is not `Portable` (hook became `Cog.hear: str`, `""` = `hex`); `Mutex<Waiting>` made `Cog` linear, so the queue moved out to `transcribe.Queue` beside it in `Memory`; a `fn` value cannot call capful functions, so `run.sh voice` is handled in `bot/main.blood`.
 - [ ] Get the message link from Kevin; run `voice-fixtures`.
+- [ ] Publish pass (`gh-publish` + `blood-publish`): About, topics, `scripts/social-preview.mjs`, `CHANGELOG.md` with `0.2.0`, one push.
 - [ ] Final: `blood check`, `blood lint blitzcord bot cogs`, `scripts/test` (six groups) exit 0; record counts here.
 
 ## Verification

@@ -110,7 +110,7 @@ const EXECUTABLE: u32 = 448
 /// --json FILE` does. It ignores the arguments, so it answers for any file, even a missing one.
 fn stand_in(path: str, reply: str, code: u64) -> str needs { std.sys.Fs } fails { discord.Error } {
     let script = "#!/bin/sh\nprintf '%s' '$reply'\nexit $code\n"
-    write_script(path.clone(), script) catch {
+    write_script(path, script) catch {
         e => fail .Config("can't write $path: ${e.kind}"),
     }
     path.clone()
@@ -137,11 +137,11 @@ const NO_SPEECH: str = r#"{"version":6,"status":"error","code":"no-speech"}"#
 test "hear names the program that turns a file into text" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("cog-hear", { dir =>
-            let said = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
-            let cog = cog(dir.clone())?
+            let said = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
+            let cog = cog(dir)?
             cog.hear = said.clone()
             // The file is not there: only the program named in `hear` can answer for it.
-            match cog.transcribe_file(std.path.join(dir.clone(), "note.ogg")) {
+            match cog.transcribe_file(std.path.join(dir, "note.ogg")) {
                 .Ok(heard) => {
                     assert heard.text == "hello there"
                     assert heard.secs >= 0.0
@@ -155,11 +155,11 @@ test "hear names the program that turns a file into text" {
 test "a transcriber named in hear that heard no speech says so" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("cog-quiet", { dir =>
-            let quiet = stand_in(std.path.join(dir.clone(), "quiet.sh"), NO_SPEECH, 1)?
-            let cog = cog(dir.clone())?
+            let quiet = stand_in(std.path.join(dir, "quiet.sh"), NO_SPEECH, 1)?
+            let cog = cog(dir)?
             cog.hear = quiet.clone()
-            let said = match cog.transcribe_file(std.path.join(dir.clone(), "note.ogg")) {
-                .Ok(_) => "".clone(),
+            let said = match cog.transcribe_file(std.path.join(dir, "note.ogg")) {
+                .Ok(_) => "",
                 .Err(why) => why,
             }
             assert said == "no speech"
@@ -170,11 +170,11 @@ test "a transcriber named in hear that heard no speech says so" {
 test "a cog can be held in a mutex and read from another thread" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("cog-shares", { dir =>
-            let cog = cog(dir.clone())?
+            let cog = cog(dir)?
             let held = std.sync.Mutex.new(cog)
             let seen = std.sync.Atomic.new(0u64)
             provide { std.tasks.PoolTasks } {
-                let reading: () = scope {
+                scope {
                     let reader = fork { held.with { mut c => seen.store(c.settings.max_bytes, .Release) } }
                     reader.join_ok()
                 }
@@ -188,12 +188,12 @@ test "a cog can be held in a mutex and read from another thread" {
 
 /// A cog in a folder of its own, whose transcriber the test puts in place.
 fn cog(dir: str) -> transcribe.Cog needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
-    transcribe.Cog.open(settings("{}")?, dir.clone())
+    transcribe.Cog.open(settings("{}")?, dir)
 }
 
 /// A cog whose `forward_to` channel is the one with this ID.
 fn forwarding(dir: str, channel: str) -> transcribe.Cog needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
-    transcribe.Cog.open(settings("{\"forward_to\":\"$channel\"}")?, dir.clone())
+    transcribe.Cog.open(settings("{\"forward_to\":\"$channel\"}")?, dir)
 }
 
 /// What a voice note in channel 5 becomes, from the address of its file.
@@ -225,7 +225,7 @@ test "a voice note is enqueued once and not twice" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let cog = cog(dir.clone())?
+                let cog = cog(dir)?
                 let queue = transcribe.Queue.new()
                 defer queue.close()
                 let ctx = f.context()
@@ -249,7 +249,7 @@ test "a message that isn't a voice note is ignored" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let cog = cog(dir.clone())?
+                let cog = cog(dir)?
                 let queue = transcribe.Queue.new()
                 defer queue.close()
                 cog.on_message(queue, f.context(), message(note("5", 0, "[]"))?)
@@ -265,9 +265,9 @@ test "a voice note that was kept already is ignored" {
             provide { discord.Live } {
                 let f = discord.Fake.new()?
                 defer f.close()
-                let store = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                let store = transcribe.Store.open(std.path.join(dir, "transcripts.json"))
                 store.put(transcribe.Kept { attachment: 10, message: 1, channel: 5, text: "said before" })?
-                let cog = cog(dir.clone())?
+                let cog = cog(dir)?
                 let queue = transcribe.Queue.new()
                 defer queue.close()
                 cog.on_message(queue, f.context(), message(note("5", 8192, NOTE))?)
@@ -286,10 +286,10 @@ test "the transcript is posted as a reply that pings nobody" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let ctx = f.context()
-                    let cog = cog(dir.clone())?
+                    let cog = cog(dir)?
                     let queue = transcribe.Queue.new()
                     defer queue.close()
-                    cog.hear = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+                    cog.hear = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
                     assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
                     assert f.reply().content == "🎙 hello there"
                     let sent = f.sent()
@@ -312,10 +312,10 @@ test "with forward_to the transcript is posted there too" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let ctx = f.context()
-                    let cog = forwarding(dir.clone(), "8")?
+                    let cog = forwarding(dir, "8")?
                     let queue = transcribe.Queue.new()
                     defer queue.close()
-                    cog.hear = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+                    cog.hear = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
                     assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
                     let sent = f.sent()
                     assert sent.len() == 2
@@ -338,15 +338,15 @@ test "a transcript that is kept is left in the file, and the audio is not" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let ctx = f.context()
-                    let cog = cog(dir.clone())?
+                    let cog = cog(dir)?
                     let queue = transcribe.Queue.new()
                     defer queue.close()
-                    cog.hear = stand_in(std.path.join(dir.clone(), "said.sh"), SAYS_HELLO, 0)?
+                    cog.hear = stand_in(std.path.join(dir, "said.sh"), SAYS_HELLO, 0)?
                     assert cog.run_job(ctx.api(), voice_job("https://cdn.test/cdn/voice.ogg")).is_ok()
-                    let kept = transcribe.Store.open(std.path.join(dir.clone(), "transcripts.json"))
+                    let kept = transcribe.Store.open(std.path.join(dir, "transcripts.json"))
                     assert kept.has(10)
-                    let audio = std.path.join(dir.clone(), "10.ogg")
-                    assert !(std.sys.Fs.exists(audio) catch { _ => false })
+                    let audio = std.path.join(dir, "10.ogg")
+                    assert !(std.sys.Fs.exists(audio) catch { std.sys.IoError { .. } => false })
                 }
             }
         })?
@@ -362,10 +362,10 @@ test "a failure posts nothing and the job waits to be tried again" {
                     let f = discord.Fake.new()?
                     defer f.close()
                     let ctx = f.context()
-                    let cog = cog(dir.clone())?
+                    let cog = cog(dir)?
                     let queue = transcribe.Queue.new()
                     defer queue.close()
-                    cog.hear = stand_in(std.path.join(dir.clone(), "quiet.sh"), NO_SPEECH, 1)?
+                    cog.hear = stand_in(std.path.join(dir, "quiet.sh"), NO_SPEECH, 1)?
                     cog.on_message(queue, ctx, message(note("5", 8192, NOTE))?)
                     cog.run_jobs(queue, ctx.api())
                     assert f.sent().is_empty()

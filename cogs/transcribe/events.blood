@@ -29,9 +29,9 @@ pub fn Events.on(e: Events, ctx: discord.Context, cog: Cog)
 /// hosts work too. The ID alone has no channel, so its channel comes back as 0 and the caller uses the one
 /// the command was used in.
 pub fn parse_link(text: str) -> Result<(discord.ChannelId, discord.MessageId), str> {
-    let link = link_body(text.clone())
-    if is_number(link.clone()) {
-        let id = std.num.parse_u64(link.clone()) catch { _ => return .Err(NOT_A_LINK) }
+    let link = link_body(text)
+    if is_number(link) {
+        let id = std.num.parse_u64(link) catch { _ => return .Err(NOT_A_LINK) }
         return .Ok((discord.ChannelId.new(0), discord.MessageId.new(id)))
     }
     let at = link.find("/channels/") catch { _ => return .Err(NOT_A_LINK) }
@@ -81,7 +81,7 @@ fn Transcribe.run(c: Transcribe, ctx: discord.Context, cog: Cog)
             return
         },
     }
-    let audio = match audio_of(found.clone()) {
+    let audio = match audio_of(found) {
         .Some(audio) => audio,
         .None => {
             ctx.reply("That message has no voice note.", ephemeral: true)?

@@ -58,7 +58,7 @@ fn voiced(files: Vec<(str, str)>, transcribe: (str) -> Result<str, str>, dir: Op
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("voice")
         if dir is .Some(where) { std.sys.Env.Test.push_arg(where) }
-        for file in files { std.sys.write_text(file.0.clone(), file.1.clone()) ?? () }
+        for file in files { std.sys.write_text(file.0, file.1) ?? () }
         let code = blitzcord.start_with_voice(discord.Options {}, { _ => () }, { ctx, e: Bot => try on_event(ctx, e) }, transcribe)
         (code, std.sys.Stdio.Capture.stderr_text() ?? "")
     }
@@ -90,8 +90,8 @@ test "voice mode prints every file in name order, and fails on an empty one" {
         assert said.1.contains("the words")
         assert said.1.contains("a.ogg\t")
         assert !said.1.contains("notes.txt")
-        let first = std.text.find(said.1, "a.ogg\t") catch { _ => 9_999_999 }
-        let second = std.text.find(said.1, "b.ogg\t") catch { _ => 9_999_999 }
+        let first = std.text.find(said.1, "a.ogg\t") catch { NotFound => 9_999_999 }
+        let second = std.text.find(said.1, "b.ogg\t") catch { NotFound => 9_999_999 }
         assert first < second
     }
 }
