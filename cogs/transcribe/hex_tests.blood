@@ -1,0 +1,59 @@
+/// One audio file to text through the local `hex` CLI.
+namespace transcribe.hex_tests
+
+/// Eleven seconds of public-domain speech, for the transcriber to hear.
+/// John F. Kennedy's inaugural address, from openai/whisper (MIT) `tests/jfk.flac`,
+/// re-encoded as Ogg/Opus 32 kbps with no ffmpeg needed to read it back.
+const FIXTURE: str = "cogs/transcribe/fixtures/jfk.ogg"
+
+/// The cog's settings at their defaults, so Hex picks its own model and language.
+fn settings() -> transcribe.Settings { transcribe.Settings { forward_to: .None } }
+
+test "the fixture speech becomes the words that were said" {
+    provide { std.sys.Host } {
+        match (transcribe.transcribe_file(FIXTURE, settings())) {
+            .Ok(heard) => {
+                assert heard.text.contains("ask not what your country")
+                assert heard.secs > 0.0
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "a file that isn't audio is an error with a reason" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("hex-bad")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("voice.ogg")?
+        std.sys.write_text(path, "x")?
+        let said = match (transcribe.transcribe_file(path, settings())) {
+            .Ok(_) => "",
+            .Err(e) => e,
+        }
+        assert !said.is_empty()
+        assert said.contains(path)
+    }
+}
+
+test "a path that isn't there is an error that names it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("hex-gone")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("not-there.ogg")?
+        let said = match (transcribe.transcribe_file(path, settings())) {
+            .Ok(_) => "",
+            .Err(e) => e,
+        }
+        assert said.contains(path)
+    }
+}
+
+test "the reply decodes and skips keys the cog doesn't know" {
+    let said: transcribe.Reply = std.json.decode(
+        r#"{"version":6,"status":"transcript","text":"hello","code":"ignored","extra":[1,2]}"#,
+    )?
+    assert said.version == 6 && said.status == "transcript" && said.text == "hello"
+    let blank: transcribe.Reply = std.json.decode("{}")?
+    assert blank.version == 0 && blank.status.is_empty() && blank.text.is_empty()
+}

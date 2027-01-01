@@ -1,0 +1,76 @@
+/// One audio file to text, through the local `hex` CLI: the cog's only speech engine.
+///
+/// `hex` decodes Ogg/Opus itself, so this needs no ffmpeg and no Python. `hex transcribe --json`
+/// prints one JSON reply and exits 0 for text, 4 when it heard no speech and 1 for any other
+/// failure, which it reports as JSON on stdout.
+namespace transcribe
+
+/// The `{"version":6,"status":"transcript","text":..}` reply `hex transcribe --json` prints.
+@derive(std.Json)
+pub struct Reply {
+    /// The reply layout this `hex` prints: 6.
+    pub version: u64 = 0,
+    /// "transcript" when there is text; every other status is a failure.
+    pub status: str = "",
+    /// What was said.
+    pub text: str = "",
+}
+
+/// A transcript: what was said, and the seconds `hex` took to say it.
+pub struct Transcript {
+    /// What was said, trimmed.
+    pub text: str,
+    /// How long `hex` ran, in seconds.
+    pub secs: f64,
+}
+
+/// The error reply `hex --json` prints on stdout when it fails, which tells its `code` apart
+/// from a transcript without the text.
+@derive(std.Json)
+priv struct Failure {
+    version: u64 = 0,
+    status: str = "",
+    code: str = "",
+    message: str = "",
+}
+
+/// What `hex` said when it failed: its stderr when it writes there, else the `message` of the
+/// JSON error reply it prints on stdout with `--json`.
+priv fn hex_said(out: std.sys.Output) -> str {
+    let said = out.stderr.trim()
+    if !said.is_empty() { return "hex: $said" }
+    let bad: Failure = match (try std.json.decode<Failure>(out.stdout)) {
+        .Ok(reply) => reply,
+        .Err(_) => return "hex failed without saying why",
+    }
+    if bad.code == "no-speech" { return "no speech" }
+    if !bad.message.is_empty() { return "hex: ${bad.message}" }
+    "hex failed without saying why"
+}
+
+/// Runs `hex transcribe --json` on `path` and returns what it heard. `s` picks the model, the
+/// language and the time limit; an empty model or language leaves Hex's own choice alone.
+pub fn transcribe_file(path: str, s: Settings) -> Result<Transcript, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("hex")
+    cmd.args = ["transcribe", "--json", path.clone()]
+    if !s.model.is_empty() {
+        cmd.args.push("--model")
+        cmd.args.push(s.model.clone())
+    }
+    if !s.language.is_empty() {
+        cmd.args.push("--language")
+        cmd.args.push(s.language.clone())
+    }
+    cmd.timeout_ns = s.timeout_ms * 1_000_000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output: e } => return .Err(hex_said(e)),
+        std.sys.IoError { kind: .TimedOut, .. } => return .Err("hex took longer than ${s.timeout_ms} ms"),
+        std.sys.IoError { .. } => return .Err("can't run hex: is it on PATH?"),
+    }
+    let reply: Reply = std.json.decode(out.stdout) catch { _ => return .Err("hex printed no reply I could read") }
+    if reply.version != 6 { return .Err("hex reply version ${reply.version}, expected 6") }
+    if reply.status != "transcript" { return .Err("hex said ${reply.status}, not a transcript") }
+    let text = reply.text.trim()
+    if text.is_empty() { return .Err("no speech") }
+    .Ok(Transcript { text, secs: out.elapsed_ms.to_f64() / 1000.0 })
+}
