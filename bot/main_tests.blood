@@ -50,6 +50,7 @@ fn memory(path: str, home: str, cogs: Vec<blitzcord.CogEntry>, hear: str) -> bot
         reminders: bot.Reminders.open(path)?,
         zone: time.TimeZone.fixed(EST, "EST"),
         transcribe: cog,
+        jobs: Option<jobs.Cog>.None,
         queue: transcribe.Queue.new(),
         cogs: cogs.clone(),
     }
@@ -294,6 +295,160 @@ test "a mention is answered while the transcribe cog is on" {
                 f.handle(mention(false)) { ctx, event => try bot.on_event(ctx, event, mem) }
                 assert f.reply().content.contains("Try `/r`")
                 
+            }
+        })?
+    }
+}
+
+// The jobs cog, wired in.
+
+/// The fake token a test hands the jobs cog. It names a bot ID and nothing else.
+const FAKE_TOKEN: str = "MQ.fake.token"
+
+/// A message from a bot, with a link in it, in the channel 100 the jobs cog watches.
+const NOTE_FROM_A_BOT: str = r#"{"id":"3001","channel_id":"100","guild_id":"200","author":{"id":"9","bot":true},"content":"look at https://example.test/a"}"#
+
+/// A stand-in program in `dir` that keeps the request it was sent in `asked.json` and answers "noted".
+fn asking(dir: str) -> str needs { std.sys.Fs } fails { discord.Error } {
+    let script = r#"#!/bin/sh
+IFS= read -r asked
+printf '%s' "$asked" > <dir>/asked.json
+printf '%s' '{"version":1,"status":"ok","text":"noted"}'"#
+    let here = std.text.replace(script, "<dir>", dir)
+    let path = std.path.join(dir, "asked.sh")
+    write_script(path, here) catch {
+        e => fail .Config("can't write $path: ${e.kind}"),
+    }
+    path.clone()
+}
+
+/// A `<name>` entry, switched on or off, with the settings `<settings>`.
+fn entry(name: str, on: bool, settings: str) -> blitzcord.CogEntry {
+    blitzcord.CogEntry { name: name.clone(), enabled: on, settings: settings.clone() }
+}
+
+/// True when one line of a kept environment holds a token, the bot's own or the fake one.
+fn holds_secret(env: Vec<str>) -> bool {
+    for line in env {
+        if line.contains("SECRET") || line.contains(FAKE_TOKEN) { return true }
+    }
+    false
+}
+
+/// A memory like [[memory]], with the jobs cog opened from the list and handed `token`.
+fn with_jobs(path: str, home: str, cogs: Vec<blitzcord.CogEntry>, hear: str, token: Option<std.Redacted<str>>) -> bot.Memory
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+    let mem = memory(path, home, cogs, hear)?
+    mem.jobs = bot.open_jobs(cogs, token)
+    mem
+}
+
+test "the jobs cog says it is off when config.json has none" {
+    provide { discord.Live } {
+        let f = discord.Fake.new()?
+        defer f.close()
+        let mem = bare()?
+        defer bot.close_memory(mem)
+        assert mem.jobs is .None
+        f.run("/jobs") { ctx, event => try bot.on_event(ctx, event, mem) }?
+        assert f.reply().content == "The jobs cog is off. Switch it on in config.json, then start the bot again."
+        assert f.reply().ephemeral
+    }
+}
+
+test "a configured jobs cog is opened with the bot's token, which the program never holds" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-jobs-open", { dir =>
+            provide { std.sys.Env.Test } {
+                std.sys.Env.Test.set("PATH", "/test/bin:/test/sbin")
+                std.sys.Env.Test.set("HOME", dir)
+                std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "SECRET-BOT-TOKEN")
+                let entry = entry("jobs", true, r#"{"program":"runner","channels":["100"]}"#)
+                let opened = bot.open_jobs([entry], .Some(std.Redacted.new(FAKE_TOKEN.clone())))
+                // The bot's token reaches the cog for the one action that needs it, and no other
+                // action's environment holds it, the bot's own token included.
+                assert opened is .Some(cog) && cog.settings.program == "runner"
+                assert opened is .Some(cog) && cog.settings.channels.contains(discord.ChannelId.new(100))
+                assert opened is .Some(cog) && cog.token.is_some()
+                assert opened is .Some(cog) && jobs.inherited_env(cog).len() == 2
+                assert opened is .Some(cog) && !holds_secret(jobs.inherited_env(cog))
+                assert opened is .Some(cog) && (jobs.Cog.token_text(cog) ?? "") == FAKE_TOKEN
+            }
+        })?
+    }
+}
+
+test "wrong settings leave the jobs cog off, and name the key without the token" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.clear_stderr()
+            let token = std.Redacted.new(FAKE_TOKEN.clone())
+            let empty = bot.open_jobs([entry("jobs", true, "{}")], .Some(token.clone()))
+            assert empty is .None
+            let said = std.sys.Stdio.Capture.stderr_text() ?? ""
+            assert said.contains("cogs.jobs.program")
+            assert !said.contains(FAKE_TOKEN)
+            let wrong = bot.open_jobs([entry("jobs", true, r#"{"program":"runner","owners":"500"}"#)], .Some(token.clone()))
+            assert wrong is .None
+            let more = std.sys.Stdio.Capture.stderr_text() ?? ""
+            assert more.contains("cogs.jobs.owners")
+            assert !more.contains(FAKE_TOKEN)
+            let off = bot.open_jobs([entry("jobs", false, r#"{"program":"runner"}"#)], .Some(token))
+            assert off is .None
+        }
+    }
+}
+
+test "a message with a link reaches the jobs cog, and a bot's message does not" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-jobs-note", { dir =>
+            provide { std.sys.Env.Test } {
+                provide { discord.Live } {
+                    std.sys.Env.Test.set("PATH", "/test/bin:/test/sbin")
+                    std.sys.Env.Test.set("DISCORD_BOT_TOKEN", "SECRET-BOT-TOKEN")
+                    let program = asking(dir)?
+                    let cogs: Vec<blitzcord.CogEntry> = [entry("jobs", true, "{\"program\":\"$program\",\"channels\":[\"100\"]}")]
+                    let mem = with_jobs("", dir, cogs, "", .None)?
+                    defer bot.close_memory(mem)
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    assert mem.jobs is .Some(cog) && cog.token is .None
+                    f.handle(f.message("look at https://example.test/a")) { ctx, event => try bot.on_event(ctx, event, mem) }
+                    assert f.sent().is_empty()
+                    let kept = std.sys.Fs.read_text(std.path.join(dir, "asked.json"))?
+                    assert kept.contains("\"action\":\"note\"")
+                    assert kept.contains("https://example.test/a")
+                    assert kept.contains("\"message\":\"9000\"")
+                    f.handle(discord.Event.from_json("MESSAGE_CREATE", std.bytes.of_str(NOTE_FROM_A_BOT))) {
+                        ctx, event => try bot.on_event(ctx, event, mem)
+                    }
+                    let again = std.sys.Fs.read_text(std.path.join(dir, "asked.json"))?
+                    assert again == kept
+                }
+            }
+        })?
+    }
+}
+
+test "the transcribe cog still reads a voice note while the jobs cog is on" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("bot-jobs-both", { dir =>
+            provide { std.sys.Env.Test } {
+                provide { discord.Live } {
+                    let program = asking(dir)?
+                    let cogs: Vec<blitzcord.CogEntry> = [
+                        entry("jobs", true, "{\"program\":\"$program\",\"channels\":[\"100\"]}"),
+                        entry("transcribe", true, "{}"),
+                    ]
+                    let mem = with_jobs("", dir, cogs, "", .None)?
+                    defer bot.close_memory(mem)
+                    let f = discord.Fake.new()?
+                    defer f.close()
+                    assert mem.transcribe.is_some() && mem.jobs.is_some()
+                    f.handle(voice_note()) { ctx, event => try bot.on_event(ctx, event, mem) }
+                    assert mem.queue.waiting() == 1
+                    assert f.sent().is_empty()
+                }
             }
         })?
     }

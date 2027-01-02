@@ -141,6 +141,82 @@ prints the token. `--dry-run` lists what it would download. Exit codes: `2` usag
 `3` missing or invalid token, `4` network or API error, `5` nothing found, `6`
 local I/O or a missing tool.
 
+### The jobs cog
+
+`cogs/jobs/` answers your job commands by running a program that you name and
+showing what it prints. The cog knows no job rules of its own: who may ask,
+which links are kept and what a reply may say are all the program's business.
+
+```json
+"cogs": {
+  "jobs": {
+    "enabled": true,
+    "program": "my-jobs",
+    "owners": ["111111111111111111"],
+    "channels": ["222222222222222222"]
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `program` | `""` | What to run. Empty is a settings error, so the cog stays off. |
+| `args` | `[]` | What `program` is given as arguments. |
+| `owners` | `[]` | User IDs that may use the commands. Empty means **nobody**, so nobody can read your queue. |
+| `channels` | `[]` | Channels whose links are passed on as a `note`. Empty means **none**, so no message of anyone else's is saved. |
+| `allow_send` | `false` | Must be true before `/job-deliver` starts the program. |
+| `timeout_ms` | `60000` | How long a command may take, in milliseconds. A `note` always gets 5000. |
+
+A setting of the wrong type, or an empty `program`, is said once in the bot's
+log and the cog stays off.
+
+| Command | Short | What it does |
+|---|---|---|
+| `/jobs` | `/j` | Asks the program for a list of the runs it keeps. |
+| `/job-show id` | `/js` | Asks the program about one run. |
+| `/job-deliver run` | `/jd` | Asks the program to send one run; needs `allow_send`. |
+| `/job-capture url [mode]` | `/jc` | Asks the program to capture a link; `mode` is `markdown` or `text`. |
+
+Every answer is private, and pings nobody. A message that a person (not a bot)
+writes in a listed channel and that holds `https://` is passed on as a `note`,
+and is never answered. While the cog is off, a jobs command says so and stops.
+
+#### Protocol, version 1
+
+Write your own program: the cog runs `program` with `args`, with no shell, and
+writes one line of JSON to its standard input. Every field is there every time,
+and one the action doesn't use is `""`:
+
+```json
+{"version":1,"action":"list|show|deliver|capture|note","id":"","url":"","mode":"","text":"","message":""}
+```
+
+| Field | Holds |
+|---|---|
+| `action` | `list`, `show`, `deliver`, `capture` or `note` |
+| `id` | The run that `show` or `deliver` names |
+| `url` | The link that `capture` names |
+| `mode` | `markdown`, `text`, or `""` |
+| `text` | The message text that `note` carries |
+| `message` | The message ID that `note` came from |
+
+The program writes one line of JSON to its standard output and exits 0, whatever
+its status:
+
+```json
+{"version":1,"status":"ok|refused|failed","text":"at most 1900 characters"}
+```
+
+- `ok` did the job, `refused` would not and `failed` tried and couldn't. `text`
+  is shown as given, cut at 1900 characters with `…`; an empty text shows `Done.`
+- Anything else is no answer: a non-zero exit, a run longer than `timeout_ms`
+  (5000 for a note), more than 64 KiB of output, a version that isn't 1, or JSON
+  that can't be read. The person then sees `The jobs program didn't answer.`
+  The reason goes to the bot's log only, and never the program's output or stderr.
+- Only `deliver` gets the bot's token. Its environment is exactly `PATH`, `HOME`,
+  `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` and `DISCORD_BOT_ID`. Every other
+  action runs with the bot's own environment, without the token.
+
 ### Add a cog
 
 1. Put the folder under `cogs/`, with its own `package.blood`.

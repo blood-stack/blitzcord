@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add the `jobs` cog to the bot: `/jobs` (`/j`), `/job-show` (`/js`), `/job-deliver` (`/jd`) and
+  `/job-capture` (`/jc`) answer privately from a program named in `cogs.jobs`, and a message with a
+  link in a listed channel is passed on to it as a `note`.
+- The bot hands the jobs cog its token for `/job-deliver` only; every other action runs without it,
+  and nothing prints the token.
+- Document `cogs.jobs` and Protocol v1 in the README, so you can write your own program.
+
 ## 1.0.0 — 2027-01-01
 
 blitzcord 1.0 ships with automatic voice-note transcription. Its headline feature is one that a

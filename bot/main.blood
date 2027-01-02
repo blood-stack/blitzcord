@@ -14,6 +14,8 @@ priv const REMINDERS: str = "reminders.json"
 priv const VOICE_CACHE: str = "voice-cache"
 /// What `/cogs` says when `config.json` has none.
 priv const NO_COGS: str = "No cogs. Add \"cogs\": {\"transcribe\": {\"enabled\": true}} to config.json."
+/// What a jobs command says while `config.json` has no jobs cog that is on.
+priv const JOBS_OFF: str = "The jobs cog is off. Switch it on in config.json, then start the bot again."
 
 /// Set a reminder in this channel
 @derive(discord.SlashCommand)
@@ -33,7 +35,7 @@ struct Remind {
 struct Cogs {}
 
 @derive(discord.Events)
-enum Bot { Remind(Remind), Transcribe(transcribe.Events), Cogs(Cogs), MessageCreate(discord.Message) }
+enum Bot { Remind(Remind), Transcribe(transcribe.Events), Jobs(jobs.Events), Cogs(Cogs), MessageCreate(discord.Message) }
 
 /// What the bot remembers while it runs.
 struct Memory {
@@ -43,22 +45,30 @@ struct Memory {
     cogs: Vec<blitzcord.CogEntry>,
     /// The transcribe cog, when `config.json` has it and it is on.
     transcribe: Option<transcribe.Cog>,
+    /// The jobs cog, when `config.json` has it and it is on. It holds the bot's token for the one action
+    /// that passes it on, and never prints it.
+    jobs: Option<jobs.Cog>,
     /// The voice notes waiting for the transcribe cog. It is a lock, so it sits beside the cog, which stays
     /// plain data the bot can copy to another thread.
     queue: transcribe.Queue,
 }
 
 fn on_event(ctx: discord.Context, event: Bot, memory: Memory)
-    needs { discord.Io, std.sys.Fs, std.sys.Process } fails { discord.Error } {
+    needs { discord.Io, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { discord.Error } {
     match event {
         .Remind(c) => c.run(ctx, memory)?,
         .Transcribe(e) => if memory.transcribe is .Some(cog) { e.on(ctx, cog)? } else {
             ctx.reply("The transcribe cog is off. Switch it on in config.json, then start the bot again.", ephemeral: true)?
         },
+        .Jobs(e) => if memory.jobs is .Some(cog) { e.on(ctx, cog)? } else {
+            ctx.reply(JOBS_OFF, ephemeral: true)?
+        },
         .Cogs(c) => c.run(ctx, memory)?,
         .MessageCreate(m) => {
             // A voice note is put in line first, so one message can both be read and ask for an answer.
             if memory.transcribe is .Some(cog) { cog.on_message(memory.queue, ctx, m) }
+            // A message with a link in a listed channel asks the jobs program to note it.
+            if memory.jobs is .Some(cog) { jobs.Cog.on_message(cog, ctx, m) }
             if !m.author.bot && [u.id for u in m.mentions].contains(ctx.bot_id()) { ctx.reply(HELLO)? }
         },
     }
@@ -106,7 +116,7 @@ fn work(memory: Memory, api: discord.rest.Client) needs { discord.Io, std.sys.Fs
     }
 }
 
-fn open_memory(path: str) -> Memory needs { std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
+fn open_memory(path: str) -> Memory needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { discord.Error } {
     let name = blitzcord.saved_timezone()
     let zone = time.load_system(name) catch { _ => fail .Config("This computer doesn't know the timezone $name in config.json") }
     let cogs = listed_cogs()
@@ -114,6 +124,7 @@ fn open_memory(path: str) -> Memory needs { std.sys.Fs, std.sys.Stdio } fails { 
         reminders: Reminders.open(path)?,
         zone,
         transcribe: open_cog(cogs, VOICE_CACHE),
+        jobs: open_jobs(cogs, saved_token()),
         queue: transcribe.Queue.new(),
         cogs,
     }
@@ -124,6 +135,12 @@ fn listed_cogs() -> Vec<blitzcord.CogEntry> needs { std.sys.Fs } {
     match (try blitzcord.load_config(blitzcord.CONFIG)) { .Ok(c) => c.cogs.clone(), .Err(_) => [] }
 }
 
+/// The bot's token, for the one jobs action that passes it on. `.None` without a config file, as with
+/// `run.sh try`. Nothing but that action ever reads it.
+fn saved_token() -> Option<std.Redacted<str>> needs { std.sys.Fs } {
+    match (try blitzcord.load_config(blitzcord.CONFIG)) { .Ok(c) => .Some(c.token), .Err(_) => .None }
+}
+
 /// The transcribe cog, when `config.json` has it and it is on, in the folder `home`. Settings the file gets
 /// wrong are said once, and the cog stays off rather than failing the bot.
 fn open_cog(cogs: Vec<blitzcord.CogEntry>, home: str) -> Option<transcribe.Cog> needs { std.sys.Fs, std.sys.Stdio } {
@@ -131,6 +148,24 @@ fn open_cog(cogs: Vec<blitzcord.CogEntry>, home: str) -> Option<transcribe.Cog> 
         if entry.name != "transcribe" || !entry.enabled { continue }
         match transcribe.Settings.parse(entry.settings) {
             .Ok(settings) => return .Some(transcribe.Cog.open(settings, home)),
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                return .None
+            },
+        }
+    }
+    .None
+}
+
+/// The jobs cog, when `config.json` has it and it is on, with the bot's `token` for the one action that
+/// passes it on. Settings the file gets wrong are said once, and the cog stays off rather than failing the
+/// bot. The token is never printed: the line that names a wrong key holds the key's name alone.
+fn open_jobs(cogs: Vec<blitzcord.CogEntry>, token: Option<std.Redacted<str>>) -> Option<jobs.Cog>
+    needs { std.sys.Env, std.sys.Stdio } {
+    for entry in cogs {
+        if entry.name != "jobs" || !entry.enabled { continue }
+        match jobs.Settings.parse(entry.settings) {
+            .Ok(settings) => return .Some(jobs.Cog.open(settings, token)),
             .Err(why) => {
                 std.sys.Stdio.eprintln(why)
                 return .None
